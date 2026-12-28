@@ -82,6 +82,7 @@ class AudioEngine {
         short[][] gameDelay = new short[Denoiser.DELAY][];
         float[] sum = new float[FRAME * 2];
         long base = 0, total = 0, blocks = 0;
+        boolean stalled = false;
         try {
             while (!stopping) {
                 short[] voice = micQueue.poll(100, TimeUnit.MILLISECONDS);
@@ -90,7 +91,9 @@ class AudioEngine {
                 if (game != null) {
                     // Si se acumuló de más, se descarta lo viejo para que no se desfase
                     while (gameQueue.size() > micQueue.size() + 8) gameQueue.poll();
-                    internal = gameQueue.poll(30, TimeUnit.MILLISECONDS);
+                    // Si el juego deja de entregar audio, no se le espera para no atrasar el micrófono
+                    internal = stalled ? gameQueue.poll() : gameQueue.poll(30, TimeUnit.MILLISECONDS);
+                    stalled = internal == null;
                 }
                 if (internal == null) internal = silence;
                 float heard = 0;
