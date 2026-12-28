@@ -260,11 +260,18 @@ public class RecorderService extends Service implements SensorEventListener {
         int min = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT);
         int size = Math.max(min, FRAMES * 4) * 4;
 
-        micRecord = new AudioRecord(MediaRecorder.AudioSource.MIC,
-                RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, size);
-        if (internalOnly) {
-            try { micRecord.setPrivacySensitive(false); } catch (Exception ignored) { }
-        }
+        // setPrivacySensitive vive en el Builder, no en AudioRecord.
+        // En modo solo interno no se marca sensible, para no quitarle prioridad a Discord.
+        micRecord = new AudioRecord.Builder()
+                .setAudioSource(MediaRecorder.AudioSource.MIC)
+                .setAudioFormat(new AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(RATE)
+                        .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+                        .build())
+                .setBufferSizeInBytes(size)
+                .setPrivacySensitive(!internalOnly)
+                .build();
         if (noise) denoiser = new Denoiser(Config.of(this).getInt("noiseStrength", 80) / 100f);
 
         if (Config.of(this).getInt("source", Config.BOTH) != Config.MIC_ONLY) {
