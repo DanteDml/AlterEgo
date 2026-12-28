@@ -114,6 +114,10 @@ public class RecorderService extends Service implements SensorEventListener {
                         size, size, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
                         PixelFormat.TRANSLUCENT));
+                countdownView.setAlpha(.8f);
+                WindowManager.LayoutParams lp = (WindowManager.LayoutParams) countdownView.getLayoutParams();
+                lp.alpha = .8f;
+                getSystemService(WindowManager.class).updateViewLayout(countdownView, lp);
             }
             countdownView.setText(String.valueOf(seconds));
         } else {

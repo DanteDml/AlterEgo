@@ -13,8 +13,10 @@ class Mic {
         return RecorderService.running ? RecorderService.level : level;
     }
 
-    static int threshold(Context c) {
-        return (101 - Config.of(c).getInt("sensitivity", 60)) * 60;
+    /** Volumen en decibelios (de -90 a 0) con la ganancia elegida. */
+    static int db(int rms, android.content.SharedPreferences p) {
+        double value = rms * (p.getInt("gain", 20) / 10.0) / 32768.0;
+        return value <= 0 ? -90 : (int) Math.max(-90, Math.min(0, 20 * Math.log10(value)));
     }
 
     @SuppressWarnings("MissingPermission")
@@ -26,7 +28,7 @@ class Mic {
             try {
                 int size = Math.max(4096, AudioRecord.getMinBufferSize(16000,
                         AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT));
-                record = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, 16000,
+                record = new AudioRecord(MediaRecorder.AudioSource.MIC, 16000,
                         AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, size);
                 record.startRecording();
                 short[] data = new short[1024];
@@ -38,6 +40,8 @@ class Mic {
             } catch (Exception ignored) {
             } finally {
                 if (record != null) record.release();
+                // Si el micrófono falló, permite volver a intentarlo
+                on = false;
             }
         });
         thread.start();

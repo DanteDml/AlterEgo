@@ -105,10 +105,16 @@ public class MainActivity extends Activity {
             prefs.edit().putBoolean("askedOverlay", true).apply();
             askOverlay();
         } else if (!hasMic()) {
-            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1);
+            askMic();
         } else {
             overlay(null);
         }
+    }
+
+    private void askMic() {
+        requestPermissions(android.os.Build.VERSION.SDK_INT >= 33
+                ? new String[]{Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS}
+                : new String[]{Manifest.permission.RECORD_AUDIO}, 1);
     }
 
     private void askOverlay() {
@@ -122,10 +128,13 @@ public class MainActivity extends Activity {
             if (!visible) return;
             if (showingSettings && meter != null && hasMic()) {
                 if (RecorderService.running) mic.stop(); else mic.start();
-                int level = mic.level();
-                meter.setProgress((int) (Math.sqrt(level / 32768.0) * 1000));
-                boolean talking = level > Mic.threshold(MainActivity.this);
-                meterText.setText(Mic.deviceName(MainActivity.this) + (talking ? " · ¡Hablando!" : " · Silencio"));
+                int db = Mic.db(mic.level(), prefs);
+                // La barra y el umbral comparten la escala de -70 a -10 dB
+                meter.setProgress(Math.max(0, Math.min(60, db + 70)));
+                meter.setSecondaryProgress(prefs.getInt("threshold", -42) + 70);
+                boolean talking = db > prefs.getInt("threshold", -42);
+                meterText.setText(Mic.deviceName(MainActivity.this) + " · " + db + " dB"
+                        + (talking ? " · ¡Hablando!" : ""));
                 meter.setProgressTintList(ColorStateList.valueOf(talking ? 0xFF4CE06A : Icon.CYAN));
             } else {
                 mic.stop();
@@ -279,7 +288,7 @@ public class MainActivity extends Activity {
         start.setOnClickListener(v -> {
             if (!prefs.getBoolean("model", true)) toast("Primero habilita el modelo");
             else if (!Settings.canDrawOverlays(this)) askOverlay();
-            else if (!hasMic()) requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1);
+            else if (!hasMic()) askMic();
             else overlay(OverlayService.MODEL_ON);
         });
         Button stop = new Button(this);
@@ -295,9 +304,16 @@ public class MainActivity extends Activity {
         meterText = text("", 13, GRAY);
         box.addView(meterText);
         meter = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        meter.setMax(1000);
+        meter.setMax(60);
+        meter.setSecondaryProgressTintList(ColorStateList.valueOf(0xAAFFFFFF));
         box.addView(meter, new LinearLayout.LayoutParams(-1, dp(28)));
-        slider(box, "Sensibilidad del micrófono", "sensitivity", 1, 100, 60, "%");
+        box.addView(text("La boca se abre cuando la barra de color pasa la marca blanca del umbral.", 12, GRAY));
+        slider(box, "Umbral de voz", "threshold", -65, -15, -42, " dB");
+        slider(box, "Ganancia (10 = 1x, 40 = 4x)", "gain", 10, 40, 20, "");
+        slider(box, "Suavizado", "smooth", 0, 100, 40, "%");
+        toggle(box, "Movimiento del avatar (saltitos)", -1, "jump", true);
+        title(box, "Duración de las expresiones", -1);
+        choice(box, "duration", 4, new String[]{"2 s", "4 s", "8 s", "15 s", "Fija"}, new int[]{2, 4, 8, 15, 0});
 
         title(box, "Estados base", -1);
         grid(box, 0, 4);

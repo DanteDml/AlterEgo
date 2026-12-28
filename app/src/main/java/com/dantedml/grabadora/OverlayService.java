@@ -1,7 +1,8 @@
 package com.dantedml.grabadora;
 
+import android.animation.ValueAnimator;
 import android.app.*;
-import android.content.Intent;
+import android.content.*;
 import android.content.pm.ServiceInfo;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
@@ -9,25 +10,40 @@ import android.graphics.PixelFormat;
 import android.graphics.drawable.GradientDrawable;
 import android.os.*;
 import android.view.*;
+import android.view.animation.OvershootInterpolator;
 import android.widget.*;
 
 import java.util.ArrayList;
 
 /** Burbuja flotante, su menú, el pincel y el personaje. */
 public class OverlayService extends Service {
-    static final String HIDE = "hide", MODEL_ON = "modelOn", MODEL_OFF = "modelOff";
+    static final String HIDE = "hide", SHOW = "show", QUIT = "quit", MODEL_ON = "modelOn", MODEL_OFF = "modelOff";
     static volatile boolean running, bubbleShown;
     private static OverlayService instance;
 
     private final Handler main = new Handler(Looper.getMainLooper());
+    private final Mic mic = new Mic();
     private WindowManager wm;
-    private ImageView bubble, target;
-    private FrameLayout menu;
+    private FrameLayout bubbleBox, target, menu;
+    private ImageView targetImage;
     private BrushView brush;
-    private LinearLayout brushBar, faces;
+    private LinearLayout brushBar;
     private Avatar avatar;
     private WindowManager.LayoutParams bubbleParams, avatarParams;
-    private final Mic mic = new Mic();
+    private ValueAnimator snap;
+
+    /** Al desbloquear la pantalla se vuelve a colocar la burbuja, por si el sistema la dejó congelada. */
+    private final BroadcastReceiver screen = new BroadcastReceiver() {
+        @Override public void onReceive(Context c, Intent i) {
+            closeMenu();
+            removeTarget();
+            if (Intent.ACTION_USER_PRESENT.equals(i.getAction()) && bubbleBox != null) {
+                removeBubble();
+                showBubble();
+                update();
+            }
+        }
+    };
 
     static void refresh() {
         if (instance != null) instance.main.post(instance::update);
@@ -38,13 +54,12 @@ public class OverlayService extends Service {
     @Override public int onStartCommand(Intent i, int flags, int id) {
         String action = i == null ? null : i.getAction();
         if (!running) {
+            if (HIDE.equals(action) || QUIT.equals(action) || MODEL_OFF.equals(action)) {
+                stopSelf();
+                return START_NOT_STICKY;
+            }
             try {
-                NotificationManager nm = getSystemService(NotificationManager.class);
-                nm.createNotificationChannel(new NotificationChannel("bubble", "Burbuja",
-                        NotificationManager.IMPORTANCE_MIN));
-                startForeground(2, new Notification.Builder(this, "bubble")
-                        .setSmallIcon(android.R.drawable.presence_video_online)
-                        .setContentTitle("Burbuja de AlterEgo activa").build(),
+                startForeground(2, notification(),
                         ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
                                 | (Build.VERSION.SDK_INT >= 34 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE : 0));
             } catch (Exception e) {
@@ -54,14 +69,47 @@ public class OverlayService extends Service {
             running = true;
             instance = this;
             wm = getSystemService(WindowManager.class);
+            IntentFilter filter = new IntentFilter(Intent.ACTION_USER_PRESENT);
+            filter.addAction(Intent.ACTION_SCREEN_OFF);
+            registerReceiver(screen, filter);
+        }
+        if (QUIT.equals(action)) {
+            stopSelf();
+            return START_NOT_STICKY;
         }
         if (HIDE.equals(action)) removeBubble();
         else if (MODEL_OFF.equals(action)) removeAvatar();
         else if (MODEL_ON.equals(action)) addAvatar();
-        else if (bubble == null) showBubble();
+        else if (bubbleBox == null) showBubble();
         update();
-        stopIfEmpty();
         return START_NOT_STICKY;
+    }
+
+    /** La notificación permite recuperar la burbuja o cerrar todo. */
+    private Notification notification() {
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        nm.createNotificationChannel(new NotificationChannel("burbuja", "Burbuja", NotificationManager.IMPORTANCE_LOW));
+        PendingIntent show = PendingIntent.getService(this, 1,
+                new Intent(this, OverlayService.class).setAction(SHOW), PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent quit = PendingIntent.getService(this, 2,
+                new Intent(this, OverlayService.class).setAction(QUIT), PendingIntent.FLAG_IMMUTABLE);
+        return new Notification.Builder(this, "burbuja")
+                .setSmallIcon(android.R.drawable.presence_video_online)
+                .setContentTitle("AlterEgo activo")
+                .setContentText("Toca para mostrar la burbuja")
+                .setContentIntent(show)
+                .setOngoing(true)
+                .addAction(new Notification.Action.Builder(null, "Mostrar burbuja", show).build())
+                .addAction(new Notification.Action.Builder(null, "Cerrar", quit).build())
+                .build();
+    }
+
+    /** Al deslizar la app fuera de recientes se cierra todo, salvo que se esté grabando. */
+    @Override public void onTaskRemoved(Intent root) {
+        ComponentName c = root == null ? null : root.getComponent();
+        if (c != null && c.getClassName().equals(MainActivity.class.getName()) && !RecorderService.running) {
+            stopSelf();
+        }
     }
 
     private int dp(int v) {
@@ -79,71 +127,85 @@ public class OverlayService extends Service {
         return p;
     }
 
+    /** Quita la vista aunque todavía no haya terminado de aparecer, para que no quede huérfana. */
     private void remove(View v) {
-        if (v != null && v.isAttachedToWindow()) wm.removeView(v);
+        if (v == null) return;
+        try {
+            wm.removeViewImmediate(v);
+        } catch (IllegalArgumentException ignored) {
+            // no estaba en pantalla
+        }
     }
 
+    // ---------- Burbuja ----------
+
     private void showBubble() {
-        bubble = new ImageView(this);
-        bubble.setImageResource(R.drawable.burbuja);
-        bubbleParams = params(dp(64), dp(64), 0);
-        bubbleParams.y = screenHeight() / 3;
-        drag(bubble, bubbleParams);
-        wm.addView(bubble, bubbleParams);
+        bubbleBox = new FrameLayout(this);
+        ImageView image = new ImageView(this);
+        image.setImageResource(R.drawable.burbuja);
+        // La ventana es algo mayor que la imagen para que las animaciones no se corten
+        bubbleBox.addView(image, new FrameLayout.LayoutParams(dp(46), dp(46), Gravity.CENTER));
+        bubbleParams = params(dp(60), dp(60), 0);
+        SharedPreferences p = Config.of(this);
+        bubbleParams.x = p.getBoolean("bubbleLeft", true) ? 0 : screenWidth() - dp(60);
+        bubbleParams.y = Math.min(p.getInt("bubbleY", screenHeight() / 3), screenHeight() - dp(60));
+        bubbleGestures(image);
+        wm.addView(bubbleBox, bubbleParams);
         bubbleShown = true;
     }
 
     private void removeBubble() {
         closeMenu();
-        remove(bubble);
-        bubble = null;
+        removeTarget();
+        if (snap != null) snap.cancel();
+        remove(bubbleBox);
+        bubbleBox = null;
         bubbleShown = false;
     }
 
-    private void stopIfEmpty() {
-        if (bubble == null && avatar == null && brush == null) stopSelf();
-    }
-
-    /** Arrastrar y tocar. La burbuja se pega al borde y se quita sobre la X. */
-    private void drag(View view, WindowManager.LayoutParams p) {
-        view.setOnTouchListener(new View.OnTouchListener() {
-            float downX, downY;
+    private void bubbleGestures(View image) {
+        bubbleBox.setOnTouchListener(new View.OnTouchListener() {
+            float downX, downY, lastX;
             int startX, startY;
             boolean moved;
 
             @Override public boolean onTouch(View v, MotionEvent e) {
                 switch (e.getActionMasked()) {
                     case MotionEvent.ACTION_DOWN:
-                        downX = e.getRawX();
+                        if (snap != null) snap.cancel();
+                        downX = lastX = e.getRawX();
                         downY = e.getRawY();
-                        startX = p.x;
-                        startY = p.y;
+                        startX = bubbleParams.x;
+                        startY = bubbleParams.y;
                         moved = false;
+                        image.animate().scaleX(.85f).scaleY(.85f).setDuration(90).start();
                         break;
                     case MotionEvent.ACTION_MOVE:
                         float dx = e.getRawX() - downX, dy = e.getRawY() - downY;
                         if (Math.abs(dx) + Math.abs(dy) > dp(8)) moved = true;
                         if (!moved) break;
-                        p.x = startX + (int) dx;
-                        p.y = startY + (int) dy;
-                        wm.updateViewLayout(v, p);
+                        bubbleParams.x = startX + (int) dx;
+                        bubbleParams.y = startY + (int) dy;
+                        wm.updateViewLayout(v, bubbleParams);
+                        // Se inclina hacia donde la llevas
+                        image.setRotation(Math.max(-20, Math.min(20, (e.getRawX() - lastX) * 1.5f)));
+                        image.setScaleX(1.1f);
+                        image.setScaleY(1.1f);
+                        lastX = e.getRawX();
                         showTarget(overTarget(e));
                         break;
                     case MotionEvent.ACTION_UP:
                     case MotionEvent.ACTION_CANCEL:
-                        remove(target);
-                        target = null;
+                        boolean drop = moved && overTarget(e);
+                        removeTarget();
+                        image.animate().scaleX(1).scaleY(1).rotation(0).setDuration(260)
+                                .setInterpolator(new OvershootInterpolator(4)).start();
                         if (!moved) {
                             if (e.getActionMasked() == MotionEvent.ACTION_UP) showMenu();
+                        } else if (drop) {
+                            removeBubble();
                         } else {
-                            if (overTarget(e)) {
-                                // Solo se quita por ahora; vuelve al abrir la app
-                                removeBubble();
-                                stopIfEmpty();
-                            } else {
-                                p.x = p.x + p.width / 2 < screenWidth() / 2 ? 0 : screenWidth() - p.width;
-                                wm.updateViewLayout(v, p);
-                            }
+                            snapToEdge();
                         }
                         break;
                 }
@@ -152,83 +214,156 @@ public class OverlayService extends Service {
         });
     }
 
+    private void snapToEdge() {
+        boolean left = bubbleParams.x + bubbleParams.width / 2 < screenWidth() / 2;
+        bubbleParams.y = Math.max(0, Math.min(screenHeight() - bubbleParams.height, bubbleParams.y));
+        Config.of(this).edit().putBoolean("bubbleLeft", left).putInt("bubbleY", bubbleParams.y).apply();
+        snap = ValueAnimator.ofInt(bubbleParams.x, left ? 0 : screenWidth() - bubbleParams.width);
+        snap.setDuration(320);
+        snap.setInterpolator(new OvershootInterpolator(1.4f));
+        snap.addUpdateListener(a -> {
+            if (bubbleBox == null) return;
+            bubbleParams.x = (Integer) a.getAnimatedValue();
+            wm.updateViewLayout(bubbleBox, bubbleParams);
+        });
+        snap.start();
+    }
+
     private boolean overTarget(MotionEvent e) {
-        return Math.abs(e.getRawX() - screenWidth() / 2f) < dp(70) && e.getRawY() > screenHeight() - dp(200);
+        return Math.abs(e.getRawX() - screenWidth() / 2f) < dp(60) && e.getRawY() > screenHeight() - dp(180);
     }
 
     private void showTarget(boolean over) {
         if (target == null) {
-            target = new ImageView(this);
-            target.setImageResource(R.drawable.cerrar);
-            WindowManager.LayoutParams p = params(dp(72), dp(72), WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+            target = new FrameLayout(this);
+            targetImage = new ImageView(this);
+            targetImage.setImageResource(R.drawable.cerrar);
+            target.addView(targetImage, new FrameLayout.LayoutParams(dp(52), dp(52), Gravity.CENTER));
+            WindowManager.LayoutParams p = params(dp(88), dp(88), WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
             p.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-            p.y = dp(80);
+            p.y = dp(60);
+            // Android bloquea los toques bajo ventanas opacas que no se pueden tocar
+            p.alpha = .8f;
             wm.addView(target, p);
         }
-        target.setScaleX(over ? 1.3f : 1);
-        target.setScaleY(over ? 1.3f : 1);
+        float scale = over ? 1.3f : 1;
+        targetImage.animate().scaleX(scale).scaleY(scale).setDuration(120).start();
+    }
+
+    private void removeTarget() {
+        remove(target);
+        target = null;
+    }
+
+    // ---------- Menú en onda ----------
+
+    private static class Item {
+        final View icon;
+        final String name;
+        final Runnable action;
+        Item(View icon, String name, Runnable action) {
+            this.icon = icon;
+            this.name = name;
+            this.action = action;
+        }
+    }
+
+    private Item item(int icon, String name, Runnable action) {
+        Icon i = new Icon(this, icon);
+        i.ring = true;
+        return new Item(i, name, action);
     }
 
     private void showMenu() {
-        closeMenu();
-        int w = screenWidth(), h = screenHeight();
-        menu = new FrameLayout(this);
-        menu.setBackgroundColor(0x88000000);
-        menu.setOnClickListener(v -> closeMenu());
-        boolean left = bubbleParams.x < w / 2;
-        int radius = dp(135);
-        int cx = left ? dp(44) : w - dp(44);
-        int cy = Math.max(radius + dp(50), Math.min(h - radius - dp(90), bubbleParams.y));
-        boolean rec = RecorderService.running;
-
-        ArrayList<Object[]> items = new ArrayList<>();
-        boolean paused = RecorderService.paused;
-        items.add(new Object[]{rec && !paused ? Icon.PAUSE : Icon.RECORD,
-                !rec ? "Grabar" : paused ? "Seguir" : "Pausa", (Runnable) () -> {
+        boolean rec = RecorderService.running, paused = RecorderService.paused;
+        ArrayList<Item> items = new ArrayList<>();
+        items.add(item(rec && !paused ? Icon.PAUSE : Icon.RECORD, !rec ? "Grabar" : paused ? "Seguir" : "Pausa", () -> {
             if (rec) sendRecorder(RecorderService.PAUSE);
             else startActivity(new Intent(this, CaptureActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-        }});
-        items.add(new Object[]{Icon.HOME, "Inicio", (Runnable) () -> openApp(false)});
-        items.add(new Object[]{Icon.GEAR, "Ajustes", (Runnable) () -> openApp(true)});
-        items.add(new Object[]{Icon.BRUSH, "Pincel", (Runnable) this::toggleBrush});
+        }));
+        if (rec) items.add(item(Icon.STOP, "Detener", () -> sendRecorder(RecorderService.STOP)));
+        items.add(item(Icon.HOME, "Inicio", () -> openApp(false)));
+        items.add(item(Icon.GEAR, "Ajustes", () -> openApp(true)));
+        items.add(item(Icon.BRUSH, "Pincel", this::toggleBrush));
         if (Config.of(this).getBoolean("model", true)) {
-            items.add(new Object[]{Icon.USER, avatar == null ? "Modelo" : "Quitar", (Runnable) () -> {
+            items.add(item(Icon.USER, avatar == null ? "Modelo" : "Quitar", () -> {
                 if (avatar == null) addAvatar(); else removeAvatar();
                 update();
-            }});
+            }));
+            if (avatar != null) items.add(item(Icon.FACE, "Emociones", this::showEmotions));
         }
-        if (rec) items.add(new Object[]{Icon.STOP, "Detener", (Runnable) () -> sendRecorder(RecorderService.STOP)});
+        wave(items);
+    }
+
+    private void showEmotions() {
+        if (avatar == null) return;
+        ArrayList<Item> items = new ArrayList<>();
+        for (int i = 0; i < Avatar.NAMES.length; i++) {
+            final int index = i;
+            ImageView face = new ImageView(this);
+            face.setImageBitmap(Model.get(this, Avatar.imageFor(i)));
+            face.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            GradientDrawable circle = new GradientDrawable();
+            circle.setShape(GradientDrawable.OVAL);
+            circle.setColor(0xF00B2233);
+            circle.setStroke(dp(1), Icon.CYAN);
+            face.setBackground(circle);
+            face.setPadding(dp(5), dp(5), dp(5), dp(5));
+            items.add(new Item(face, Avatar.NAMES[i], () -> {
+                if (avatar != null) avatar.express(index);
+            }));
+        }
+        wave(items);
+    }
+
+    /** Las opciones salen una tras otra desde la burbuja (o desde el borde, si no está). */
+    private void wave(ArrayList<Item> items) {
+        closeMenu();
+        int w = screenWidth(), h = screenHeight();
+        boolean left = bubbleBox == null || bubbleParams.x < w / 2;
+        int radius = dp(items.size() > 5 ? 112 : 88);
+        int cx = left ? dp(30) : w - dp(30);
+        int center = bubbleBox == null ? h / 2 : bubbleParams.y + dp(30);
+        int cy = Math.max(radius + dp(40), Math.min(h - radius - dp(56), center));
+
+        menu = new FrameLayout(this);
+        menu.setBackgroundColor(0x55000000);
+        menu.setOnClickListener(v -> closeMenu());
         for (int n = 0; n < items.size(); n++) {
+            Item item = items.get(n);
             double a = Math.toRadians(-90 + n * 180.0 / (items.size() - 1));
             int x = cx + (int) (Math.cos(a) * radius) * (left ? 1 : -1);
             int y = cy + (int) (Math.sin(a) * radius);
-            Object[] item = items.get(n);
-            option(x, y, (Integer) item[0], (String) item[1], (Runnable) item[2]);
+
+            LinearLayout box = new LinearLayout(this);
+            box.setOrientation(LinearLayout.VERTICAL);
+            box.setGravity(Gravity.CENTER_HORIZONTAL);
+            box.addView(item.icon, dp(40), dp(40));
+            TextView t = new TextView(this);
+            t.setText(item.name);
+            t.setTextColor(0xFFFFFFFF);
+            t.setTextSize(10);
+            t.setGravity(Gravity.CENTER);
+            t.setShadowLayer(dp(2), 0, 0, 0xFF000000);
+            box.addView(t);
+            box.setOnClickListener(v -> {
+                closeMenu();
+                item.action.run();
+            });
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(60), -2);
+            lp.leftMargin = Math.max(0, Math.min(w - dp(60), x - dp(30)));
+            lp.topMargin = y - dp(20);
+            menu.addView(box, lp);
+
+            box.setTranslationX(cx - x);
+            box.setTranslationY(center - y);
+            box.setScaleX(.2f);
+            box.setScaleY(.2f);
+            box.setAlpha(0);
+            box.animate().translationX(0).translationY(0).scaleX(1).scaleY(1).alpha(1)
+                    .setStartDelay(n * 35L).setDuration(260).setInterpolator(new OvershootInterpolator(1.8f)).start();
         }
         wm.addView(menu, params(-1, -1, WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN));
-    }
-
-    private void option(int x, int y, int icon, String name, Runnable action) {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setGravity(Gravity.CENTER_HORIZONTAL);
-        Icon i = new Icon(this, icon);
-        i.ring = true;
-        box.addView(i, dp(52), dp(52));
-        TextView t = new TextView(this);
-        t.setText(name);
-        t.setTextColor(0xFFFFFFFF);
-        t.setTextSize(12);
-        t.setGravity(Gravity.CENTER);
-        box.addView(t);
-        box.setOnClickListener(v -> {
-            closeMenu();
-            action.run();
-        });
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(80), -2);
-        lp.leftMargin = x - dp(40);
-        lp.topMargin = y - dp(26);
-        menu.addView(box, lp);
     }
 
     private void openApp(boolean settings) {
@@ -245,6 +380,8 @@ public class OverlayService extends Service {
         if (RecorderService.running) startService(new Intent(this, RecorderService.class).setAction(action));
     }
 
+    // ---------- Pincel ----------
+
     private void toggleBrush() {
         if (brush != null) {
             remove(brush);
@@ -255,50 +392,49 @@ public class OverlayService extends Service {
         }
         brush = new BrushView(this);
         wm.addView(brush, params(-1, -1, 0));
-        brushBar = bar();
+        brushBar = new LinearLayout(this);
+        brushBar.setGravity(Gravity.CENTER);
         for (int color : new int[]{0xFFFF2A3C, 0xFF1E8BFF, 0xFFFFE23D, 0xFFFFFFFF}) {
-            View dot = new View(this);
-            GradientDrawable g = new GradientDrawable();
-            g.setShape(GradientDrawable.OVAL);
-            g.setColor(color);
-            dot.setBackground(g);
+            TextView dot = round("", color);
             dot.setOnClickListener(v -> brush.color = color);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(30));
-            lp.setMargins(dp(6), 0, dp(6), 0);
-            brushBar.addView(dot, lp);
+            addRound(dot);
         }
-        chip(brushBar, "Deshacer", () -> brush.undo());
-        chip(brushBar, "Borrar", () -> brush.clear());
-        chip(brushBar, "✕", this::toggleBrush);
-        addBar(brushBar);
-    }
-
-    private LinearLayout bar() {
-        LinearLayout l = new LinearLayout(this);
-        l.setGravity(Gravity.CENTER);
-        l.setPadding(dp(8), dp(6), dp(8), dp(6));
-        GradientDrawable g = new GradientDrawable();
-        g.setColor(0xEE0B2233);
-        g.setCornerRadius(dp(24));
-        l.setBackground(g);
-        return l;
-    }
-
-    private void addBar(View v) {
+        TextView undo = round("↶", 0xF00B2233);
+        undo.setOnClickListener(v -> brush.undo());
+        addRound(undo);
+        TextView clear = round("⌫", 0xF00B2233);
+        clear.setOnClickListener(v -> brush.clear());
+        addRound(clear);
+        TextView close = round("✕", 0xF00B2233);
+        close.setOnClickListener(v -> toggleBrush());
+        addRound(close);
         WindowManager.LayoutParams p = params(-2, -2, 0);
         p.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
         p.y = dp(24);
-        wm.addView(v, p);
+        wm.addView(brushBar, p);
     }
 
-    private void chip(LinearLayout parent, String name, Runnable action) {
+    private TextView round(String text, int color) {
         TextView t = new TextView(this);
-        t.setText(name);
+        t.setText(text);
         t.setTextColor(0xFFFFFFFF);
-        t.setPadding(dp(8), dp(8), dp(8), dp(8));
-        t.setOnClickListener(v -> action.run());
-        parent.addView(t);
+        t.setTextSize(16);
+        t.setGravity(Gravity.CENTER);
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.OVAL);
+        g.setColor(color);
+        g.setStroke(dp(1), Icon.CYAN);
+        t.setBackground(g);
+        return t;
     }
+
+    private void addRound(View v) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(36), dp(36));
+        lp.setMargins(dp(4), 0, dp(4), 0);
+        brushBar.addView(v, lp);
+    }
+
+    // ---------- Personaje ----------
 
     private void addAvatar() {
         if (avatar != null || !Config.of(this).getBoolean("model", true)) return;
@@ -313,7 +449,6 @@ public class OverlayService extends Service {
     }
 
     private void removeAvatar() {
-        closeFaces();
         remove(avatar);
         avatar = null;
     }
@@ -330,7 +465,7 @@ public class OverlayService extends Service {
         p.y = Math.max(-p.height / 2, Math.min(screenHeight() - p.height / 2, p.y));
     }
 
-    /** Un dedo mueve, dos dedos cambian el tamaño y un toque abre las expresiones. */
+    /** Un dedo mueve, dos dedos cambian el tamaño y un toque abre las emociones. */
     private void gestures(View view) {
         view.setOnTouchListener(new View.OnTouchListener() {
             float lastX, lastY, lastSpan, travelled;
@@ -339,7 +474,7 @@ public class OverlayService extends Service {
             @Override public boolean onTouch(View v, MotionEvent e) {
                 int action = e.getActionMasked();
                 if (action == MotionEvent.ACTION_UP) {
-                    if (fingers == 1 && travelled < dp(8)) showFaces();
+                    if (fingers == 1 && travelled < dp(8)) showEmotions();
                     Config.of(OverlayService.this).edit().putInt("modelWidth", avatarParams.width)
                             .putInt("modelX", avatarParams.x).putInt("modelY", avatarParams.y).apply();
                     return true;
@@ -387,32 +522,12 @@ public class OverlayService extends Service {
         });
     }
 
-    /** Al tocar el personaje aparecen las expresiones. */
-    private void showFaces() {
-        if (faces != null) {
-            closeFaces();
-            return;
-        }
-        faces = bar();
-        for (int i = 0; i < Avatar.NAMES.length; i++) {
-            final int index = i;
-            chip(faces, Avatar.NAMES[i], () -> {
-                if (avatar != null) avatar.express(index);
-                closeFaces();
-            });
-        }
-        addBar(faces);
-    }
-
-    private void closeFaces() {
-        remove(faces);
-        faces = null;
-    }
+    // ---------- Estado ----------
 
     /** Ajusta la visibilidad de la burbuja y el uso del micrófono propio. */
     private void update() {
         boolean hide = RecorderService.running && Config.of(this).getBoolean("hide", false);
-        if (bubble != null) bubble.setVisibility(hide ? View.GONE : View.VISIBLE);
+        if (bubbleBox != null) bubbleBox.setVisibility(hide ? View.GONE : View.VISIBLE);
         closeMenu();
         if (avatar != null && !RecorderService.running) mic.start();
         else mic.stop();
@@ -420,29 +535,31 @@ public class OverlayService extends Service {
 
     @Override public void onConfigurationChanged(Configuration c) {
         super.onConfigurationChanged(c);
-        if (bubble == null) return;
+        if (!running) return;
         closeMenu();
+        removeTarget();
         main.postDelayed(() -> {
-            if (bubble == null) return;
-            bubbleParams.x = bubbleParams.x == 0 ? 0 : screenWidth() - bubbleParams.width;
-            bubbleParams.y = Math.min(bubbleParams.y, screenHeight() - bubbleParams.height);
-            wm.updateViewLayout(bubble, bubbleParams);
+            if (bubbleBox != null) {
+                bubbleParams.x = Config.of(this).getBoolean("bubbleLeft", true) ? 0 : screenWidth() - bubbleParams.width;
+                bubbleParams.y = Math.max(0, Math.min(bubbleParams.y, screenHeight() - bubbleParams.height));
+                wm.updateViewLayout(bubbleBox, bubbleParams);
+            }
+            if (avatar != null) {
+                keepOnScreen();
+                wm.updateViewLayout(avatar, avatarParams);
+            }
         }, 200);
     }
 
     @Override public void onDestroy() {
         mic.stop();
-        if (wm != null) {
-            closeMenu();
-            closeFaces();
-            remove(bubble);
-            remove(target);
+        if (running) {
+            unregisterReceiver(screen);
+            removeBubble();
+            removeAvatar();
             remove(brush);
             remove(brushBar);
-            remove(avatar);
         }
-        bubble = null;
-        bubbleShown = false;
         running = false;
         instance = null;
         super.onDestroy();
