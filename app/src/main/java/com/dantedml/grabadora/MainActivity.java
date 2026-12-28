@@ -35,7 +35,7 @@ public class MainActivity extends Activity {
     private final android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
     private ProgressBar meter;
     private TextView meterText;
-    private boolean visible;
+    private boolean visible, showingDamaged, recovering;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -226,8 +226,80 @@ public class MainActivity extends Activity {
         addCard(content, box);
     }
 
+    private TextView subTab(String name, boolean damaged) {
+        TextView t = text(name, 15, damaged == showingDamaged ? BG : 0xFFFFFFFF);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(0, dp(9), 0, dp(9));
+        GradientDrawable g = new GradientDrawable();
+        g.setCornerRadius(dp(20));
+        g.setColor(damaged == showingDamaged ? Icon.CYAN : CARD);
+        t.setBackground(g);
+        t.setOnClickListener(v -> {
+            showingDamaged = damaged;
+            show(false);
+        });
+        return t;
+    }
+
+    /** Grabaciones que se cortaron porque el sistema cerró la app. */
+    private void buildDamaged() {
+        java.io.File[] files = Journal.damaged(this);
+        if (files.length == 0) {
+            content.addView(text("No hay videos dañados.", 16, GRAY));
+            return;
+        }
+        SimpleDateFormat date = new SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault());
+        for (java.io.File file : files) {
+            LinearLayout box = column();
+            box.setBackground(card());
+            box.setPadding(dp(14), dp(12), dp(14), dp(8));
+            box.addView(text("Grabación interrumpida\n" + date.format(new Date(file.lastModified())) + " · "
+                    + android.text.format.Formatter.formatShortFileSize(this, file.length()), 14, 0xFFFFFFFF));
+            LinearLayout buttons = row();
+            Button recover = new Button(this);
+            recover.setText(recovering ? "Recuperando…" : "Recuperar");
+            recover.setEnabled(!recovering);
+            recover.setOnClickListener(v -> {
+                recovering = true;
+                show(false);
+                new Thread(() -> {
+                    boolean ok = Journal.recover(getApplicationContext(), file);
+                    handler.post(() -> {
+                        recovering = false;
+                        toast(ok ? "Video recuperado" : "No se pudo recuperar. Revisa que haya espacio libre.");
+                        if (ok) showingDamaged = false;
+                        if (!showingSettings) show(false);
+                    });
+                }).start();
+            });
+            Button delete = new Button(this);
+            delete.setText("Eliminar");
+            delete.setEnabled(!recovering);
+            delete.setOnClickListener(v -> new AlertDialog.Builder(this)
+                    .setMessage("¿Eliminar esta grabación interrumpida?")
+                    .setPositiveButton("Eliminar", (d, w) -> {
+                        Journal.discard(this, file);
+                        show(false);
+                    })
+                    .setNegativeButton("Cancelar", null).show());
+            buttons.addView(recover, new LinearLayout.LayoutParams(0, -2, 1));
+            buttons.addView(delete, new LinearLayout.LayoutParams(0, -2, 1));
+            box.addView(buttons);
+            addCard(content, box);
+        }
+    }
+
     private void buildCollection() {
         buildStatus();
+        LinearLayout sub = row();
+        sub.addView(subTab("Videos", false), new LinearLayout.LayoutParams(0, -2, 1));
+        sub.addView(subTab("Dañados (" + Journal.damaged(this).length + ")", true),
+                new LinearLayout.LayoutParams(0, -2, 1));
+        addCard(content, sub);
+        if (showingDamaged) {
+            buildDamaged();
+            return;
+        }
         String[] cols = {MediaStore.Video.Media._ID, MediaStore.Video.Media.DISPLAY_NAME,
                 MediaStore.Video.Media.DATE_ADDED, MediaStore.Video.Media.DURATION, MediaStore.Video.Media.SIZE};
         String where = MediaStore.Video.Media.RELATIVE_PATH + " LIKE 'Movies/AlterEgo%' OR "

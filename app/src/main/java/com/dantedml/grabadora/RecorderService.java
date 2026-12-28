@@ -52,6 +52,7 @@ public class RecorderService extends Service implements SensorEventListener {
     private int videoTrack = -1, audioTrack = -1;
     private AudioRecord micRecord, internalRecord;
     private Denoiser denoiser;
+    private Journal journal;
     private float micGain, internalGain;
     private Thread videoThread, audioThread;
     private Uri uri;
@@ -198,6 +199,7 @@ public class RecorderService extends Service implements SensorEventListener {
         values.put(MediaStore.Video.Media.IS_PENDING, 1);
         uri = getContentResolver().insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values);
         file = getContentResolver().openFileDescriptor(uri, "rw");
+        journal = new Journal(this, uri);
         muxer = new MediaMuxer(file.getFileDescriptor(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
 
         // Si el codificador no puede con la resolución elegida, baja al siguiente escalón
@@ -340,6 +342,7 @@ public class RecorderService extends Service implements SensorEventListener {
             } else if (out == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                 synchronized (this) {
                     int track = muxer.addTrack(codec.getOutputFormat());
+                    journal.format(isVideo, codec.getOutputFormat());
                     if (isVideo) videoTrack = track; else audioTrack = track;
                     if (videoTrack >= 0 && audioTrack >= 0) {
                         muxer.start();
@@ -359,7 +362,10 @@ public class RecorderService extends Service implements SensorEventListener {
                             lastVideoPts = info.presentationTimeUs;
                         }
                     }
-                    if (write) muxer.writeSampleData(isVideo ? videoTrack : audioTrack, data, info);
+                    if (write) {
+                        journal.sample(isVideo, data, info);
+                        muxer.writeSampleData(isVideo ? videoTrack : audioTrack, data, info);
+                    }
                 }
                 codec.releaseOutputBuffer(out, false);
                 if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) return;
@@ -385,7 +391,11 @@ public class RecorderService extends Service implements SensorEventListener {
         } catch (Exception e) {
             toast("Error al guardar: " + e.getMessage());
         }
+        boolean failed = muxing && !saved;
         release();
+        // Si no se pudo cerrar el MP4, la copia queda en "Dañados"
+        if (journal != null) journal.close(failed);
+        journal = null;
         if (uri != null) {
             if (saved) {
                 ContentValues v = new ContentValues();
@@ -393,7 +403,7 @@ public class RecorderService extends Service implements SensorEventListener {
                 getContentResolver().update(uri, v, null, null);
                 if (Config.of(this).getBoolean("popup", true)) popup(uri);
                 else toast("Guardado en Movies/AlterEgo");
-            } else {
+            } else if (!failed) {
                 getContentResolver().delete(uri, null, null);
             }
             uri = null;
