@@ -58,6 +58,7 @@ public class RecorderService extends Service implements SensorEventListener {
     private Uri uri;
     private ParcelFileDescriptor file;
     private long startedAt, lastShake;
+    private float shakeThreshold;
 
     @Override public IBinder onBind(Intent i) { return null; }
 
@@ -240,7 +241,11 @@ public class RecorderService extends Service implements SensorEventListener {
         startedAt = SystemClock.elapsedRealtime();
         if (p.getBoolean("shake", true)) {
             SensorManager sm = getSystemService(SensorManager.class);
-            sm.registerListener(this, sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER), SensorManager.SENSOR_DELAY_UI);
+            Sensor sensor = sm.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
+            if (sensor == null) sensor = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+            // De 14 rad/s (poco sensible) a 4 rad/s (muy sensible)
+            shakeThreshold = 14 - p.getInt("shakeLevel", 50) * 0.1f;
+            sm.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME);
         }
     }
 
@@ -474,12 +479,13 @@ public class RecorderService extends Service implements SensorEventListener {
 
     @Override public void onSensorChanged(SensorEvent e) {
         float x = e.values[0], y = e.values[1], z = e.values[2];
-        if (Math.sqrt(x * x + y * y + z * z) < 27) return;
+        float limit = e.sensor.getType() == Sensor.TYPE_GYROSCOPE ? shakeThreshold : shakeThreshold + 18;
+        if (Math.sqrt(x * x + y * y + z * z) < limit) return;
         long now = SystemClock.elapsedRealtime();
         if (now - startedAt < 2000) return;
         // Dos sacudidas seguidas, para no detener por un golpe suelto
-        if (now - lastShake > 150 && now - lastShake < 1000) finish();
-        lastShake = now;
+        if (now - lastShake > 800) lastShake = now;
+        else if (now - lastShake > 200) finish();
     }
 
     @Override public void onAccuracyChanged(Sensor s, int accuracy) { }

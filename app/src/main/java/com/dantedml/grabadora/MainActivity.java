@@ -30,6 +30,11 @@ public class MainActivity extends Activity {
     private Button collectionTab, settingsTab;
     private boolean showingSettings;
     private ScrollView scroll;
+    private final Mic mic = new Mic();
+    private final android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private ProgressBar meter;
+    private TextView meterText;
+    private boolean visible;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -69,13 +74,65 @@ public class MainActivity extends Activity {
         record.setOnClickListener(v -> startActivity(new Intent(this, CaptureActivity.class)));
         root.addView(record);
         setContentView(root);
+        showingSettings = getIntent().getBooleanExtra("settings", false);
+    }
+
+    @Override protected void onNewIntent(Intent i) {
+        super.onNewIntent(i);
+        showingSettings = i.getBooleanExtra("settings", false);
     }
 
     @Override protected void onResume() {
         super.onResume();
-        if (prefs.getBoolean("bubble", false) && Settings.canDrawOverlays(this) && hasMic()) startOverlay(null);
+        visible = true;
+        ensureBubble();
         show(showingSettings);
+        handler.post(meterTick);
     }
+
+    @Override protected void onPause() {
+        visible = false;
+        handler.removeCallbacks(meterTick);
+        mic.stop();
+        super.onPause();
+    }
+
+    /** Muestra la burbuja en cuanto haya permisos; la primera vez los va pidiendo. */
+    private void ensureBubble() {
+        if (!prefs.getBoolean("bubble", true)) return;
+        if (!Settings.canDrawOverlays(this)) {
+            if (prefs.getBoolean("askedOverlay", false)) return;
+            prefs.edit().putBoolean("askedOverlay", true).apply();
+            askOverlay();
+        } else if (!hasMic()) {
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1);
+        } else {
+            overlay(null);
+        }
+    }
+
+    private void askOverlay() {
+        toast("Activa el permiso para AlterEgo y regresa");
+        startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:" + getPackageName())));
+    }
+
+    private final Runnable meterTick = new Runnable() {
+        @Override public void run() {
+            if (!visible) return;
+            if (showingSettings && meter != null && hasMic()) {
+                if (RecorderService.running) mic.stop(); else mic.start();
+                int level = mic.level();
+                meter.setProgress((int) (Math.sqrt(level / 32768.0) * 1000));
+                boolean talking = level > Mic.threshold(MainActivity.this);
+                meterText.setText(Mic.deviceName(MainActivity.this) + (talking ? " · ¡Hablando!" : " · Silencio"));
+                meter.setProgressTintList(ColorStateList.valueOf(talking ? 0xFF4CE06A : Icon.CYAN));
+            } else {
+                mic.stop();
+            }
+            handler.postDelayed(this, 80);
+        }
+    };
 
     private void show(boolean settings) {
         int y = settings == showingSettings ? scroll.getScrollY() : 0;
@@ -201,16 +258,91 @@ public class MainActivity extends Activity {
         title(control, "Conteo antes de grabar", Icon.TIMER);
         choice(control, "countdown", 3, new String[]{"No", "3 s", "5 s", "10 s"}, new int[]{0, 3, 5, 10});
         toggle(control, "Agitar para detener", Icon.SHAKE, "shake", true);
+        slider(control, "Sensibilidad al agitar", "shakeLevel", 1, 100, 50, "%");
         toggle(control, "Ocultar burbuja al grabar", Icon.HIDE, "hide", false);
         toggle(control, "Aviso al terminar de grabar", Icon.POPUP, "popup", true);
         toggle(control, "Grabar una sola app", Icon.SINGLE, "single", false);
         control.addView(text("Con una sola app, Android deja fuera del video la burbuja, el pincel y tu personaje.",
                 12, GRAY));
-        toggle(control, "Burbuja flotante", Icon.BUBBLE, "bubble", false);
+        toggle(control, "Burbuja flotante", Icon.BUBBLE, "bubble", true);
 
-        LinearLayout avatar = section("Personaje", Icon.USER);
-        slider(avatar, "Tamaño", "avatarSize", 80, 300, 150, "");
-        slider(avatar, "Sensibilidad de la boca", "sensitivity", 1, 100, 60, "%");
+        buildModel();
+    }
+
+    private void buildModel() {
+        LinearLayout box = section("Modelo VTuber 2D", Icon.USER);
+        toggle(box, "Habilitar modelo", -1, "model", true);
+
+        LinearLayout buttons = row();
+        Button start = new Button(this);
+        start.setText("Iniciar modelo");
+        start.setOnClickListener(v -> {
+            if (!prefs.getBoolean("model", true)) toast("Primero habilita el modelo");
+            else if (!Settings.canDrawOverlays(this)) askOverlay();
+            else if (!hasMic()) requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1);
+            else overlay(OverlayService.MODEL_ON);
+        });
+        Button stop = new Button(this);
+        stop.setText("Detener modelo");
+        stop.setOnClickListener(v -> overlay(OverlayService.MODEL_OFF));
+        buttons.addView(start, new LinearLayout.LayoutParams(0, -2, 1));
+        buttons.addView(stop, new LinearLayout.LayoutParams(0, -2, 1));
+        box.addView(buttons);
+        box.addView(text("Arrástralo para moverlo, pellízcalo para cambiar su tamaño y tócalo para las expresiones.",
+                12, GRAY));
+
+        title(box, "Medidor del micrófono", Icon.MIC);
+        meterText = text("", 13, GRAY);
+        box.addView(meterText);
+        meter = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        meter.setMax(1000);
+        box.addView(meter, new LinearLayout.LayoutParams(-1, dp(28)));
+        slider(box, "Sensibilidad del micrófono", "sensitivity", 1, 100, 60, "%");
+
+        title(box, "Estados base", -1);
+        grid(box, 0, 4);
+        title(box, "Expresiones rápidas", -1);
+        grid(box, 4, Model.KEYS.length);
+        box.addView(text("Toca una imagen para cambiarla por otra tuya (PNG con fondo transparente).", 12, GRAY));
+        Button restore = new Button(this);
+        restore.setText("Restaurar imágenes originales");
+        restore.setOnClickListener(v -> {
+            Model.restore(this);
+            show(true);
+        });
+        box.addView(restore);
+    }
+
+    private void grid(LinearLayout parent, int from, int to) {
+        LinearLayout r = null;
+        for (int i = from; i < to; i++) {
+            if ((i - from) % 3 == 0) {
+                r = row();
+                parent.addView(r);
+            }
+            final int index = i;
+            LinearLayout cell = column();
+            cell.setGravity(Gravity.CENTER_HORIZONTAL);
+            ImageView image = new ImageView(this);
+            image.setImageBitmap(Model.get(this, i));
+            image.setBackground(card());
+            cell.addView(image, dp(84), dp(100));
+            TextView name = text(Model.LABELS[i], 11, GRAY);
+            name.setGravity(Gravity.CENTER);
+            cell.addView(name);
+            cell.setOnClickListener(v -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), 100 + index));
+            r.addView(cell, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        // Huecos para que la última fila no se estire
+        for (int i = (to - from) % 3; i > 0 && i < 3; i++) {
+            r.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
+        }
+    }
+
+    @Override protected void onActivityResult(int code, int result, Intent data) {
+        if (code < 100 || result != RESULT_OK || data == null) return;
+        if (!Model.replace(this, code - 100, data.getData())) toast("No se pudo leer esa imagen");
     }
 
     private LinearLayout section(String name, int icon) {
@@ -306,39 +438,28 @@ public class MainActivity extends Activity {
         s.setChecked(prefs.getBoolean(key, def));
         s.setOnCheckedChangeListener((v, on) -> {
             prefs.edit().putBoolean(key, on).apply();
-            if (key.equals("bubble")) bubble(on);
+            if (key.equals("bubble")) {
+                if (!on) overlay(OverlayService.HIDE);
+                else if (!Settings.canDrawOverlays(this)) askOverlay();
+                else ensureBubble();
+            }
+            if (key.equals("model") && !on) overlay(OverlayService.MODEL_OFF);
         });
         r.addView(s);
     }
 
-    private void bubble(boolean on) {
-        if (!on) {
-            startOverlay(OverlayService.HIDE);
-        } else if (!Settings.canDrawOverlays(this)) {
-            toast("Activa el permiso para AlterEgo y regresa");
-            startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                    Uri.parse("package:" + getPackageName())));
-        } else if (!hasMic()) {
-            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1);
-        } else {
-            startOverlay(null);
-        }
-    }
-
     @Override public void onRequestPermissionsResult(int code, String[] p, int[] results) {
-        if (hasMic() && Settings.canDrawOverlays(this) && prefs.getBoolean("bubble", false)) startOverlay(null);
+        if (hasMic() && Settings.canDrawOverlays(this) && prefs.getBoolean("bubble", true)) overlay(null);
     }
 
     private boolean hasMic() {
         return checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
     }
 
-    private void startOverlay(String action) {
-        if (action != null) {
-            if (OverlayService.running) startService(new Intent(this, OverlayService.class).setAction(action));
-        } else {
-            startForegroundService(new Intent(this, OverlayService.class));
-        }
+    private void overlay(String action) {
+        Intent i = new Intent(this, OverlayService.class).setAction(action);
+        if (action == null || action.equals(OverlayService.MODEL_ON)) startForegroundService(i);
+        else if (OverlayService.running) startService(i);
     }
 
     // ---------- Utilidades ----------

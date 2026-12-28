@@ -8,7 +8,7 @@ import android.view.View;
 class Icon extends View {
     static final int MIC = 0, VIDEO = 1, HD = 2, FPS = 3, HQ = 4, ROTATE = 5, TIMER = 6, SHAKE = 7,
             HIDE = 8, POPUP = 9, SINGLE = 10, BUBBLE = 11, RECORD = 12, PAUSE = 13, STOP = 14,
-            HOME = 15, BRUSH = 16, USER = 17, PLAY = 18;
+            HOME = 15, BRUSH = 16, USER = 17, PLAY = 18, GEAR = 19;
     static final int CYAN = 0xFF5FE1FF;
 
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -141,6 +141,15 @@ class Icon extends View {
                 p.setStyle(Paint.Style.FILL);
                 c.drawCircle(12, 7.5f, 4.5f, p);
                 c.drawArc(4, 13.5f, 20, 29, 180, 180, true, p);
+                break;
+            case GEAR:
+                c.drawCircle(12, 12, 6.5f, p);
+                c.drawCircle(12, 12, 2.5f, p);
+                for (int i = 0; i < 8; i++) {
+                    double a = Math.PI * i / 4;
+                    line(c, 12 + 7 * (float) Math.cos(a), 12 + 7 * (float) Math.sin(a),
+                            12 + 10 * (float) Math.cos(a), 12 + 10 * (float) Math.sin(a));
+                }
                 break;
             case PLAY:
                 play(c, 7, 4, 13, 16);
