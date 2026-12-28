@@ -11,6 +11,9 @@ import android.widget.ImageView;
 class Avatar extends ImageView {
     interface Level { int get(); }
 
+    Runnable onTalkChange;
+    boolean talkingNow;
+
     static final String[] NAMES = {"Normal", "Reír", "Triste", "Enojo", "Sorpresa", "Pensar"};
     // Posición de cada expresión en Model.KEYS
     private static final int[] EXPRESSIONS = {0, 4, 5, 6, 7, 8};
@@ -53,6 +56,10 @@ class Avatar extends ImageView {
                 voiceSince = 0;
             }
             boolean talking = now < talkingUntil;
+            if (talking != talkingNow) {
+                talkingNow = talking;
+                if (onTalkChange != null) onTalkChange.run();
+            }
             boolean mouth = talking && (now / 140) % 2 == 0;
             if (now > nextBlink + 160) nextBlink = now + 2500 + (long) (Math.random() * 3000);
             boolean blink = now >= nextBlink;

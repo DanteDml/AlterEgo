@@ -36,6 +36,7 @@ public class MainActivity extends Activity {
     private ProgressBar meter;
     private TextView meterText;
     private boolean visible, showingDamaged, recovering;
+    private View record;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -70,30 +71,16 @@ public class MainActivity extends Activity {
             if ((direction > 0) != showingSettings) show(direction > 0);
         });
         scroll.addView(content);
-        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-
-        TextView record = text("●  Grabar", 16, BG);
-        record.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-        record.setPadding(dp(22), dp(14), dp(24), dp(14));
-        GradientDrawable pill = new GradientDrawable();
-        pill.setColor(Icon.CYAN);
-        pill.setCornerRadius(dp(30));
-        record.setBackground(pill);
-        record.setOnTouchListener((v, e) -> {
-            if (e.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) {
-                v.animate().scaleX(.85f).scaleY(.85f).setDuration(90).start();
-            } else if (e.getActionMasked() == android.view.MotionEvent.ACTION_UP
-                    || e.getActionMasked() == android.view.MotionEvent.ACTION_CANCEL) {
-                v.animate().scaleX(1).scaleY(1).setDuration(260)
-                        .setInterpolator(new android.view.animation.OvershootInterpolator(4)).start();
-            }
-            return false;
-        });
+        // El botón flota sobre la colección, a la derecha y por encima del borde
+        android.widget.FrameLayout body = new android.widget.FrameLayout(this);
+        body.addView(scroll, new android.widget.FrameLayout.LayoutParams(-1, -1));
+        root.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
+        record = new RecordButton(this);
         record.setOnClickListener(v -> startActivity(new Intent(this, CaptureActivity.class)));
-        LinearLayout.LayoutParams corner = new LinearLayout.LayoutParams(-2, -2);
-        corner.gravity = Gravity.LEFT;
-        corner.setMargins(dp(18), dp(6), 0, dp(14));
-        root.addView(record, corner);
+        android.widget.FrameLayout.LayoutParams corner =
+                new android.widget.FrameLayout.LayoutParams(dp(92), dp(92), Gravity.BOTTOM | Gravity.RIGHT);
+        corner.setMargins(0, 0, dp(14), dp(96));
+        body.addView(record, corner);
         setContentView(root);
         showingSettings = getIntent().getBooleanExtra("settings", false);
     }
@@ -171,6 +158,8 @@ public class MainActivity extends Activity {
         collectionTab.setTextColor(settings ? GRAY : Icon.CYAN);
         settingsTab.setTextColor(settings ? Icon.CYAN : GRAY);
         content.removeAllViews();
+        record.setVisibility(settings ? View.GONE : View.VISIBLE);
+        content.setPadding(dp(14), dp(10), dp(14), dp(settings ? 24 : 200));
         if (settings) buildSettings(); else buildCollection();
         scroll.post(() -> scroll.scrollTo(0, y));
         if (changed) {
@@ -468,9 +457,12 @@ public class MainActivity extends Activity {
                 12, GRAY));
 
         slider(box, "Opacidad del modelo", "opacity", 20, 100, 100, "%");
-        help(box, "Menos opacidad deja ver el juego a través del personaje.");
+        help(box, "Opacidad del modelo sin bloquear. Menos opacidad deja ver el juego a través de él.");
         toggle(box, "Bloquear modelo", -1, "locked", false);
-        help(box, "Los toques pasan al juego (opacidad máxima 80%). Desbloquéalo o cambia de emoción desde la burbuja.");
+        help(box, "Los toques pasan al juego. Para desbloquearlo o cambiar de emoción, toca el candado junto a su cabeza.");
+        slider(box, "Bloqueado en silencio", "lockedIdle", 20, 100, 60, "%");
+        slider(box, "Bloqueado al hablar", "lockedTalk", 20, 100, 80, "%");
+        help(box, "Arriba de 80%, Android deja de pasar los toques al juego en la zona del modelo (sea en silencio o al hablar).");
 
         title(box, "Medidor del micrófono", Icon.MIC);
         meterText = text("", 13, GRAY);

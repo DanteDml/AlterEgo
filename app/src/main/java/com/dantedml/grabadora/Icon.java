@@ -8,7 +8,8 @@ import android.view.View;
 class Icon extends View {
     static final int MIC = 0, VIDEO = 1, HD = 2, FPS = 3, HQ = 4, ROTATE = 5, TIMER = 6, SHAKE = 7,
             HIDE = 8, POPUP = 9, SINGLE = 10, BUBBLE = 11, RECORD = 12, PAUSE = 13, STOP = 14,
-            HOME = 15, BRUSH = 16, USER = 17, PLAY = 18, GEAR = 19, FACE = 20, LOCK = 21;
+            HOME = 15, BRUSH = 16, USER = 17, PLAY = 18, GEAR = 19, FACE = 20, LOCK = 21,
+            STAR = 22, SAD = 23, ANGRY = 24, LAUGH = 25, SURPRISE = 26, THINK = 27;
     static final int CYAN = 0xFF5FE1FF;
 
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -27,6 +28,10 @@ class Icon extends View {
 
     @Override protected void onDraw(Canvas c) {
         float size = Math.min(getWidth(), getHeight());
+        if (type >= STAR) {
+            face(c, size);
+            return;
+        }
         if (ring) {
             p.setStyle(Paint.Style.FILL);
             p.setColor(0xF00B2233);
@@ -167,6 +172,85 @@ class Icon extends View {
                 play(c, 7, 4, 13, 16);
                 break;
         }
+    }
+
+    /** Caritas de las emociones: el círculo completo es la cara. */
+    private void face(Canvas c, float size) {
+        c.scale(size / 24, size / 24);
+        p.setStrokeCap(Paint.Cap.ROUND);
+        p.setStrokeJoin(Paint.Join.ROUND);
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(0xF00B2233);
+        c.drawCircle(12, 12, 11.2f, p);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(1.1f);
+        p.setColor(CYAN);
+        c.drawCircle(12, 12, 11.2f, p);
+        p.setStrokeWidth(1.5f);
+        switch (type) {
+            case STAR:
+                Path star = new Path();
+                for (int i = 0; i < 10; i++) {
+                    double a = -Math.PI / 2 + i * Math.PI / 5;
+                    float r = i % 2 == 0 ? 7 : 3.1f;
+                    float x = 12 + r * (float) Math.cos(a), y = 12.4f + r * (float) Math.sin(a);
+                    if (i == 0) star.moveTo(x, y); else star.lineTo(x, y);
+                }
+                star.close();
+                p.setStyle(Paint.Style.FILL_AND_STROKE);
+                c.drawPath(star, p);
+                break;
+            case SAD:
+                line(c, 6, 9.5f, 9.5f, 8);
+                line(c, 14.5f, 8, 18, 9.5f);
+                dot(c, 8.3f, 11.5f, 1.2f);
+                dot(c, 15.7f, 11.5f, 1.2f);
+                c.drawArc(8.5f, 15, 15.5f, 20, 200, 140, false, p);
+                dot(c, 7.6f, 15.2f, 1.4f);
+                line(c, 7.6f, 13.6f, 7.6f, 14.4f);
+                break;
+            case ANGRY:
+                line(c, 5.5f, 8, 10, 10);
+                line(c, 14, 10, 18.5f, 8);
+                dot(c, 8.5f, 11.8f, 1.2f);
+                dot(c, 15.5f, 11.8f, 1.2f);
+                c.drawArc(8.5f, 15, 15.5f, 20, 200, 140, false, p);
+                p.setStrokeWidth(1.1f);
+                c.drawArc(14.4f, 2.6f, 17.4f, 5.6f, 0, 90, false, p);
+                c.drawArc(18.4f, 2.6f, 21.4f, 5.6f, 90, 90, false, p);
+                c.drawArc(14.4f, 6.6f, 17.4f, 9.6f, 270, 90, false, p);
+                break;
+            case LAUGH:
+                c.drawArc(5.5f, 8, 10.5f, 13, 200, 140, false, p);
+                c.drawArc(13.5f, 8, 18.5f, 13, 200, 140, false, p);
+                p.setStyle(Paint.Style.FILL);
+                c.drawArc(7.5f, 10, 16.5f, 19, 0, 180, true, p);
+                break;
+            case SURPRISE:
+                c.drawCircle(8.3f, 9.8f, 2.2f, p);
+                c.drawCircle(15.7f, 9.8f, 2.2f, p);
+                dot(c, 8.3f, 9.8f, .8f);
+                dot(c, 15.7f, 9.8f, .8f);
+                c.drawOval(10, 14.5f, 14, 19.5f, p);
+                break;
+            case THINK:
+                line(c, 5.8f, 9.5f, 10.2f, 9.5f);
+                line(c, 13.8f, 8, 18, 9);
+                dot(c, 9, 11.4f, 1.3f);
+                dot(c, 16.4f, 11.4f, 1.3f);
+                line(c, 9, 17.6f, 13.5f, 16.4f);
+                dot(c, 15.5f, 5.6f, .8f);
+                dot(c, 17.7f, 5, .9f);
+                dot(c, 20, 4.2f, 1);
+                break;
+        }
+    }
+
+    private void dot(Canvas c, float x, float y, float r) {
+        Paint.Style style = p.getStyle();
+        p.setStyle(Paint.Style.FILL);
+        c.drawCircle(x, y, r, p);
+        p.setStyle(style);
     }
 
     private void line(Canvas c, float a, float b, float x, float y) {

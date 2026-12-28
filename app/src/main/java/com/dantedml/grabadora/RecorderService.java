@@ -34,7 +34,7 @@ public class RecorderService extends Service implements SensorEventListener {
     static volatile boolean running, paused;
     static volatile int level;
 
-    private TextView countdownView;
+    private PixelNumber countdownView;
     private Runnable countdownStep;
     private long pausedTotal, pausedAt, lastVideoPts;
     private volatile boolean needKey;
@@ -101,25 +101,16 @@ public class RecorderService extends Service implements SensorEventListener {
         }
         if (Settings.canDrawOverlays(this)) {
             if (countdownView == null) {
-                countdownView = new TextView(this);
-                countdownView.setTextSize(96);
-                countdownView.setTextColor(0xFF5FE1FF);
-                countdownView.setGravity(Gravity.CENTER);
-                GradientDrawable g = new GradientDrawable();
-                g.setShape(GradientDrawable.OVAL);
-                g.setColor(0xDD07121C);
-                countdownView.setBackground(g);
-                int size = Math.round(180 * getResources().getDisplayMetrics().density);
-                getSystemService(WindowManager.class).addView(countdownView, new WindowManager.LayoutParams(
+                countdownView = new PixelNumber(this);
+                int size = Math.round(320 * getResources().getDisplayMetrics().density);
+                WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
                         size, size, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
-                        PixelFormat.TRANSLUCENT));
-                countdownView.setAlpha(.8f);
-                WindowManager.LayoutParams lp = (WindowManager.LayoutParams) countdownView.getLayoutParams();
+                        PixelFormat.TRANSLUCENT);
                 lp.alpha = .8f;
-                getSystemService(WindowManager.class).updateViewLayout(countdownView, lp);
+                getSystemService(WindowManager.class).addView(countdownView, lp);
             }
-            countdownView.setText(String.valueOf(seconds));
+            countdownView.show(seconds);
         } else {
             Toast.makeText(this, String.valueOf(seconds), Toast.LENGTH_SHORT).show();
         }
