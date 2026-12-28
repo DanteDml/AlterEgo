@@ -16,14 +16,29 @@ import android.provider.MediaStore;
 import android.util.DisplayMetrics;
 import android.view.Display;
 import android.view.Surface;
+import android.view.Gravity;
+import android.view.WindowManager;
+import android.graphics.PixelFormat;
+import android.graphics.drawable.GradientDrawable;
+import android.provider.Settings;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
 
 public class RecorderService extends Service implements SensorEventListener {
-    static final String STOP = "stop";
-    static volatile boolean running;
+    static final String STOP = "stop", PAUSE = "pause";
+    static volatile boolean running, paused;
+    static volatile int level;
+
+    private TextView countdownView;
+    private Runnable countdownStep;
+    private long pausedTotal, pausedAt, lastVideoPts;
+    private volatile boolean needKey;
 
     private static final int RATE = 48000, FRAMES = 1024;
 
@@ -51,17 +66,88 @@ public class RecorderService extends Service implements SensorEventListener {
             finish();
             return START_NOT_STICKY;
         }
+        if (PAUSE.equals(i.getAction())) {
+            togglePause();
+            return START_NOT_STICKY;
+        }
         if (running) return START_NOT_STICKY;
         running = true;
         stopping = false;
+        paused = false;
+        pausedTotal = 0;
+        lastVideoPts = 0;
+        needKey = true;
         notifyRecording();
-        try {
-            start(i);
-        } catch (Exception e) {
-            toast("No se pudo grabar: " + e.getMessage());
-            finish();
-        }
+        OverlayService.refresh();
+        countdown(i, Config.of(this).getInt("countdown", 3));
         return START_NOT_STICKY;
+    }
+
+    private void countdown(Intent i, int seconds) {
+        if (seconds <= 0) {
+            removeCountdown();
+            // Un instante para que desaparezcan el número y el diálogo de permiso
+            countdownStep = () -> {
+                try {
+                    start(i);
+                } catch (Exception e) {
+                    toast("No se pudo grabar: " + e.getMessage());
+                    finish();
+                }
+            };
+            main.postDelayed(countdownStep, 250);
+            return;
+        }
+        if (Settings.canDrawOverlays(this)) {
+            if (countdownView == null) {
+                countdownView = new TextView(this);
+                countdownView.setTextSize(96);
+                countdownView.setTextColor(0xFF5FE1FF);
+                countdownView.setGravity(Gravity.CENTER);
+                GradientDrawable g = new GradientDrawable();
+                g.setShape(GradientDrawable.OVAL);
+                g.setColor(0xDD07121C);
+                countdownView.setBackground(g);
+                int size = Math.round(180 * getResources().getDisplayMetrics().density);
+                getSystemService(WindowManager.class).addView(countdownView, new WindowManager.LayoutParams(
+                        size, size, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+                        PixelFormat.TRANSLUCENT));
+            }
+            countdownView.setText(String.valueOf(seconds));
+        } else {
+            Toast.makeText(this, String.valueOf(seconds), Toast.LENGTH_SHORT).show();
+        }
+        countdownStep = () -> countdown(i, seconds - 1);
+        main.postDelayed(countdownStep, 1000);
+    }
+
+    private void removeCountdown() {
+        if (countdownView != null) getSystemService(WindowManager.class).removeView(countdownView);
+        countdownView = null;
+    }
+
+    private synchronized void togglePause() {
+        if (!running || videoThread == null) return;
+        long now = System.nanoTime() / 1000;
+        if (paused) {
+            pausedTotal += now - pausedAt;
+            needKey = true;
+            paused = false;
+            Bundle key = new Bundle();
+            key.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0);
+            video.setParameters(key);
+        } else {
+            pausedAt = now;
+            paused = true;
+        }
+        OverlayService.refresh();
+    }
+
+    static int rms(short[] data, int n) {
+        long sum = 0;
+        for (int k = 0; k < n; k++) sum += data[k] * data[k];
+        return n > 0 ? (int) Math.sqrt(sum / (double) n) : 0;
     }
 
     private void notifyRecording() {
@@ -81,9 +167,10 @@ public class RecorderService extends Service implements SensorEventListener {
 
     @SuppressWarnings("deprecation")
     private void start(Intent i) throws Exception {
-        SharedPreferences p = getSharedPreferences("config", MODE_PRIVATE);
-        micGain = p.getInt("mic", 200) / 100f;
-        internalGain = p.getInt("internal", 20) / 100f;
+        SharedPreferences p = Config.of(this);
+        int source = p.getInt("source", Config.BOTH);
+        micGain = source == Config.INTERNAL_ONLY ? 0 : p.getInt("mic", 100) / 100f;
+        internalGain = p.getInt("internal", 100) / 100f;
 
         MediaProjectionManager m = getSystemService(MediaProjectionManager.class);
         projection = m.getMediaProjection(i.getIntExtra("result", 0), (Intent) i.getParcelableExtra("data"));
@@ -95,31 +182,47 @@ public class RecorderService extends Service implements SensorEventListener {
         getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY).getRealMetrics(dm);
         int shortSide = Math.min(dm.widthPixels, dm.heightPixels);
         int longSide = Math.max(dm.widthPixels, dm.heightPixels);
-        int h = Math.min(i.getIntExtra("res", 1080), shortSide);
-        int w = Math.round(h * (float) longSide / shortSide / 16) * 16;
-        h = h / 8 * 8;
-        boolean landscape = p.getInt("orientation", 0) == 0;
-        int width = landscape ? w : h, height = landscape ? h : w;
-        int fps = i.getIntExtra("fps", 60);
+        int orientation = p.getInt("orientation", Config.ADAPTIVE);
+        boolean landscape = orientation == Config.ADAPTIVE
+                ? dm.widthPixels > dm.heightPixels : orientation == Config.HORIZONTAL;
+        int fps = p.getInt("fps", 60);
 
         ContentValues values = new ContentValues();
-        values.put(MediaStore.Video.Media.DISPLAY_NAME, "grabacion_" + System.currentTimeMillis() + ".mp4");
+        values.put(MediaStore.Video.Media.DISPLAY_NAME, "AlterEgo_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date()) + ".mp4");
         values.put(MediaStore.Video.Media.MIME_TYPE, "video/mp4");
-        values.put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/MiGrabadora");
+        values.put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/AlterEgo");
         values.put(MediaStore.Video.Media.IS_PENDING, 1);
         uri = getContentResolver().insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values);
         file = getContentResolver().openFileDescriptor(uri, "rw");
         muxer = new MediaMuxer(file.getFileDescriptor(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
 
-        MediaFormat vf = MediaFormat.createVideoFormat("video/avc", width, height);
-        vf.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-        vf.setInteger(MediaFormat.KEY_BIT_RATE, p.getInt("bitrate", 16) * 1_000_000);
-        vf.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
-        vf.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
-        vf.setFloat("max-fps-to-encoder", fps);
-        vf.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 1_000_000 / fps);
-        video = MediaCodec.createEncoderByType("video/avc");
-        video.configure(vf, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+        // Si el codificador no puede con la resolución elegida, baja al siguiente escalón
+        int wanted = p.getInt("res", 1080), width = 0, height = 0;
+        int[] steps = {2160, 1440, 1080, 720, 480, 360, 240};
+        for (int step : steps) {
+            if (step > wanted) continue;
+            int w = Math.round(step * (float) longSide / shortSide / 16) * 16;
+            int h = step / 8 * 8;
+            width = landscape ? w : h;
+            height = landscape ? h : w;
+            MediaFormat vf = MediaFormat.createVideoFormat("video/avc", width, height);
+            vf.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+            vf.setInteger(MediaFormat.KEY_BIT_RATE, p.getInt("bitrate", 12) * 1_000_000);
+            vf.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
+            vf.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
+            vf.setFloat("max-fps-to-encoder", fps);
+            vf.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 1_000_000 / fps);
+            video = MediaCodec.createEncoderByType("video/avc");
+            try {
+                video.configure(vf, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                if (step != wanted) toast("Tu teléfono no admite " + wanted + "p así; grabando a " + step + "p");
+                break;
+            } catch (Exception e) {
+                video.release();
+                video = null;
+                if (step == 240) throw e;
+            }
+        }
         surface = video.createInputSurface();
 
         setUpAudio(p.getBoolean("noise", true));
@@ -152,6 +255,7 @@ public class RecorderService extends Service implements SensorEventListener {
             if (suppressor != null) suppressor.setEnabled(true);
         }
 
+        if (Config.of(this).getInt("source", Config.BOTH) != Config.MIC_ONLY) {
         AudioPlaybackCaptureConfiguration config = new AudioPlaybackCaptureConfiguration.Builder(projection)
                 .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
                 .addMatchingUsage(AudioAttributes.USAGE_GAME)
@@ -166,6 +270,7 @@ public class RecorderService extends Service implements SensorEventListener {
                         .build())
                 .setBufferSizeInBytes(size)
                 .build();
+        }
 
         MediaFormat af = MediaFormat.createAudioFormat("audio/mp4a-latm", RATE, 2);
         af.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC);
@@ -178,13 +283,15 @@ public class RecorderService extends Service implements SensorEventListener {
     private void audioLoop() {
         short[] voice = new short[FRAMES], game = new short[FRAMES * 2], mix = new short[FRAMES * 2];
         micRecord.startRecording();
-        internalRecord.startRecording();
+        if (internalRecord != null) internalRecord.startRecording();
         long first = System.nanoTime() / 1000, total = 0;
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
         while (!stopping) {
             int v = micRecord.read(voice, 0, voice.length);
-            int g = internalRecord.read(game, 0, game.length, AudioRecord.READ_NON_BLOCKING);
+            int g = internalRecord == null ? 0 : internalRecord.read(game, 0, game.length, AudioRecord.READ_NON_BLOCKING);
             if (v <= 0) break;
+            level = rms(voice, v);
+            if (paused) continue;
             for (int f = 0; f < v; f++) {
                 for (int c = 0; c < 2; c++) {
                     int n = f * 2 + c;
@@ -236,9 +343,17 @@ public class RecorderService extends Service implements SensorEventListener {
             } else if (out >= 0) {
                 ByteBuffer data = codec.getOutputBuffer(out);
                 synchronized (this) {
-                    if (muxing && info.size > 0 && (info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
-                        muxer.writeSampleData(isVideo ? videoTrack : audioTrack, data, info);
+                    boolean write = muxing && info.size > 0
+                            && (info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0;
+                    if (write && isVideo) {
+                        if (needKey && (info.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0) needKey = false;
+                        write = !paused && !needKey;
+                        if (write) {
+                            info.presentationTimeUs = Math.max(lastVideoPts + 1, info.presentationTimeUs - pausedTotal);
+                            lastVideoPts = info.presentationTimeUs;
+                        }
                     }
+                    if (write) muxer.writeSampleData(isVideo ? videoTrack : audioTrack, data, info);
                 }
                 codec.releaseOutputBuffer(out, false);
                 if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) return;
@@ -249,6 +364,9 @@ public class RecorderService extends Service implements SensorEventListener {
     private void finish() {
         if (!running || stopping) return;
         stopping = true;
+        if (countdownStep != null) main.removeCallbacks(countdownStep);
+        countdownStep = null;
+        removeCountdown();
         getSystemService(SensorManager.class).unregisterListener(this);
         boolean saved = false;
         try {
@@ -267,15 +385,69 @@ public class RecorderService extends Service implements SensorEventListener {
                 ContentValues v = new ContentValues();
                 v.put(MediaStore.Video.Media.IS_PENDING, 0);
                 getContentResolver().update(uri, v, null, null);
-                toast("Guardado en Movies/MiGrabadora");
+                if (Config.of(this).getBoolean("popup", true)) popup(uri);
+                else toast("Guardado en Movies/AlterEgo");
             } else {
                 getContentResolver().delete(uri, null, null);
             }
             uri = null;
         }
         running = false;
+        paused = false;
+        level = 0;
+        OverlayService.refresh();
         stopForeground(STOP_FOREGROUND_REMOVE);
         stopSelf();
+    }
+
+    /** Ventanita que abre el video recién grabado. */
+    private void popup(Uri saved) {
+        Intent view = new Intent(Intent.ACTION_VIEW).setDataAndType(saved, "video/mp4")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        if (!Settings.canDrawOverlays(this)) {
+            NotificationManager nm = getSystemService(NotificationManager.class);
+            nm.createNotificationChannel(new NotificationChannel("done", "Grabación lista",
+                    NotificationManager.IMPORTANCE_HIGH));
+            nm.notify(3, new Notification.Builder(this, "done")
+                    .setSmallIcon(android.R.drawable.presence_video_online)
+                    .setContentTitle("Video guardado")
+                    .setContentText("Toca para verlo")
+                    .setAutoCancel(true)
+                    .setContentIntent(PendingIntent.getActivity(this, 1, view, PendingIntent.FLAG_IMMUTABLE
+                            | PendingIntent.FLAG_UPDATE_CURRENT))
+                    .build());
+            return;
+        }
+        android.content.Context app = getApplicationContext();
+        WindowManager wm = app.getSystemService(WindowManager.class);
+        float d = getResources().getDisplayMetrics().density;
+        TextView card = new TextView(app);
+        card.setText("▶  Video guardado. Toca para verlo");
+        card.setTextColor(0xFFFFFFFF);
+        card.setPadding((int) (20 * d), (int) (16 * d), (int) (20 * d), (int) (16 * d));
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(0xF00B2233);
+        g.setCornerRadius(16 * d);
+        g.setStroke((int) (2 * d), 0xFF5FE1FF);
+        card.setBackground(g);
+        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(-2, -2,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT);
+        lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        lp.y = (int) (48 * d);
+        Runnable dismiss = () -> {
+            if (card.isAttachedToWindow()) wm.removeView(card);
+        };
+        card.setOnClickListener(v -> {
+            try {
+                app.startActivity(view);
+            } catch (Exception e) {
+                Toast.makeText(app, "No hay reproductor de video", Toast.LENGTH_SHORT).show();
+            }
+            dismiss.run();
+        });
+        wm.addView(card, lp);
+        main.postDelayed(dismiss, 6000);
     }
 
     private void release() {

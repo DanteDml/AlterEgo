@@ -24,7 +24,7 @@ jobs:
           key: firma-debug-v1
       - run: gradle :app:assembleDebug
       - run: |
-          cp app/build/outputs/apk/debug/app-debug.apk MiGrabadora.apk
-          gh release create "v$GITHUB_RUN_NUMBER" MiGrabadora.apk --title "Mi Grabadora $GITHUB_RUN_NUMBER" --notes "Descarga MiGrabadora.apk e instálalo."
+          cp app/build/outputs/apk/debug/app-debug.apk AlterEgo.apk
+          gh release create "v$GITHUB_RUN_NUMBER" AlterEgo.apk --title "AlterEgo $GITHUB_RUN_NUMBER" --notes "Descarga AlterEgo.apk e instálalo."
         env:
           GH_TOKEN: ${{ github.token }}
