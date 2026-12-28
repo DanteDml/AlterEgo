@@ -4,6 +4,7 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.net.Uri;
+import android.util.Base64;
 
 import java.io.*;
 import java.util.HashMap;
@@ -30,6 +31,7 @@ class Model {
         if (b != null) return b;
         File f = file(c, i);
         if (f.exists()) b = decode(f);
+        if (b == null && (i == 1 || i == 6)) b = decodeBase64(c, i == 1 ? R.raw.p_hablando_b64 : R.raw.p_enojado_b64);
         if (b == null) {
             BitmapFactory.Options o = new BitmapFactory.Options();
             o.inScaled = false;
@@ -37,6 +39,20 @@ class Model {
         }
         cache.put(i, b);
         return b;
+    }
+
+    /** Imagen por defecto guardada como texto base64 en res/raw (hablando y enojado nuevos). */
+    private static Bitmap decodeBase64(Context c, int res) {
+        try (InputStream in = c.getResources().openRawResource(res);
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] data = new byte[65536];
+            int n;
+            while ((n = in.read(data)) > 0) out.write(data, 0, n);
+            byte[] png = Base64.decode(out.toString("UTF-8"), Base64.DEFAULT);
+            return BitmapFactory.decodeByteArray(png, 0, png.length);
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private static Bitmap decode(File f) {
