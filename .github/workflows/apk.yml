@@ -25,6 +25,12 @@ jobs:
       - run: gradle :app:assembleDebug
       - run: |
           cp app/build/outputs/apk/debug/app-debug.apk AlterEgo.apk
-          gh release create "v$GITHUB_RUN_NUMBER" AlterEgo.apk --title "AlterEgo $GITHUB_RUN_NUMBER" --notes "Descarga AlterEgo.apk e instálalo."
+          # El número visible sale de versionName; versionCode sigue subiendo para poder actualizar
+          version=$(sed -n 's/.*versionName "\(.*\)".*/\1/p' app/build.gradle)
+          if gh release view "v$version" >/dev/null 2>&1; then
+            gh release upload "v$version" AlterEgo.apk --clobber
+          else
+            gh release create "v$version" AlterEgo.apk --target "$GITHUB_SHA" --title "AlterEgo $version" --notes "Descarga AlterEgo.apk e instálalo."
+          fi
         env:
           GH_TOKEN: ${{ github.token }}
