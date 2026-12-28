@@ -21,7 +21,8 @@ class Avatar extends ImageView {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Level level;
     private int shown = -1, version, expression;
-    private long expressionUntil, nextBlink, talkingUntil, jumpStart, voiceSince;
+    private long expressionUntil, nextBlink, talkingUntil, jumpStart;
+    private int room, up;
 
     Avatar(Context c, Level level) {
         super(c);
@@ -33,6 +34,10 @@ class Avatar extends ImageView {
     }
 
     void express(int index) {
+        if (expression == EXPRESSIONS[index] && SystemClock.uptimeMillis() < expressionUntil) {
+            expression = 0;
+            return;
+        }
         expression = EXPRESSIONS[index];
         int seconds = Config.of(getContext()).getInt("duration", 4);
         expressionUntil = seconds == 0 ? Long.MAX_VALUE : SystemClock.uptimeMillis() + seconds * 1000L;
@@ -45,15 +50,10 @@ class Avatar extends ImageView {
             int threshold = p.getInt("threshold", -39);
             // Una vez hablando se acepta algo menos de volumen, para que la boca no se corte entre sílabas
             if (now < talkingUntil) threshold -= 5;
+            // El filtro ya separa la voz de toques y ruidos: se abre la boca de inmediato
             if (Mic.db(level.get(), p) > threshold) {
-                if (voiceSince == 0) voiceSince = now;
-                // Un toque en la pantalla dura muy poco: se pide que el sonido se mantenga
-                if (now < talkingUntil || now - voiceSince >= 90) {
-                    if (now >= talkingUntil) jumpStart = now;
-                    talkingUntil = now + 150 + p.getInt("smooth", 50) * 8;
-                }
-            } else {
-                voiceSince = 0;
+                if (now >= talkingUntil) jumpStart = now;
+                talkingUntil = now + 150 + p.getInt("smooth", 50) * 8;
             }
             boolean talking = now < talkingUntil;
             if (talking != talkingNow) {
@@ -73,13 +73,26 @@ class Avatar extends ImageView {
                 setImageBitmap(Model.get(getContext(), image));
             }
             // Saltitos: se deja un margen arriba para que no se corte la gorra
-            int room = p.getBoolean("jump", true) ? getHeight() / 55 : 0;
+            int margin = p.getBoolean("jump", true) ? getHeight() / 55 : 0;
             double phase = ((now - jumpStart) % 420) / 420.0;
-            int up = talking ? (int) (room * Math.sin(phase * Math.PI)) : 0;
-            setPadding(0, room - up, 0, up);
-            handler.postDelayed(this, talking ? 33 : 60);
+            int lift = talking ? (int) (margin * Math.sin(phase * Math.PI)) : 0;
+            if (margin != room) {
+                room = margin;
+                setPadding(0, room, 0, 0);
+            }
+            if (lift != up) {
+                up = lift;
+                invalidate();
+            }
+            handler.postDelayed(this, talking ? 33 : 16);
         }
     };
+
+    /** El saltito solo mueve el dibujo; no obliga a recalcular la ventana. */
+    @Override protected void onDraw(android.graphics.Canvas canvas) {
+        canvas.translate(0, -up);
+        super.onDraw(canvas);
+    }
 
     @Override protected void onAttachedToWindow() {
         super.onAttachedToWindow();

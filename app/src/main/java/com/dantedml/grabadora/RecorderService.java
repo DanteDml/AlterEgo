@@ -11,20 +11,15 @@ import android.media.projection.MediaProjection;
 import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
 import android.os.*;
-import android.provider.MediaStore;
 import android.util.DisplayMetrics;
 import android.view.Display;
 import android.view.Surface;
-import android.view.Gravity;
 import android.view.WindowManager;
 import android.graphics.PixelFormat;
-import android.graphics.drawable.GradientDrawable;
 import android.provider.Settings;
-import android.widget.TextView;
 import android.widget.Toast;
 
 import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
@@ -39,7 +34,7 @@ public class RecorderService extends Service implements SensorEventListener {
     private long pausedTotal, pausedAt, lastVideoPts;
     private volatile boolean needKey;
 
-    private static final int RATE = 48000, FRAMES = 1024;
+    private static final int RATE = 48000;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private volatile boolean stopping;
@@ -54,8 +49,11 @@ public class RecorderService extends Service implements SensorEventListener {
     private Denoiser denoiser;
     private Journal journal;
     private float micGain, internalGain;
-    private Thread videoThread, audioThread;
+    private Thread videoThread;
+    private AudioEngine engine;
+    private boolean audioDone = true;
     private Uri uri;
+    private final MediaCodec.BufferInfo audioInfo = new MediaCodec.BufferInfo();
     private ParcelFileDescriptor file;
     private long startedAt, lastShake;
     private float shakeThreshold;
@@ -102,7 +100,7 @@ public class RecorderService extends Service implements SensorEventListener {
         if (Settings.canDrawOverlays(this)) {
             if (countdownView == null) {
                 countdownView = new PixelNumber(this);
-                int size = Math.round(320 * getResources().getDisplayMetrics().density);
+                int size = Math.round(190 * getResources().getDisplayMetrics().density);
                 WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
                         size, size, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
@@ -137,6 +135,7 @@ public class RecorderService extends Service implements SensorEventListener {
             pausedAt = now;
             paused = true;
         }
+        if (engine != null) engine.setPaused(paused);
         OverlayService.refresh();
     }
 
@@ -165,7 +164,7 @@ public class RecorderService extends Service implements SensorEventListener {
     private void start(Intent i) throws Exception {
         SharedPreferences p = Config.of(this);
         int source = p.getInt("source", Config.BOTH);
-        micGain = source == Config.INTERNAL_ONLY ? 0 : p.getInt("mic", 100) / 100f;
+        micGain = source == Config.INTERNAL_ONLY || source == Config.NONE ? 0 : p.getInt("mic", 100) / 100f;
         internalGain = p.getInt("internal", 100) / 100f;
 
         MediaProjectionManager m = getSystemService(MediaProjectionManager.class);
@@ -183,12 +182,8 @@ public class RecorderService extends Service implements SensorEventListener {
                 ? dm.widthPixels > dm.heightPixels : orientation == Config.HORIZONTAL;
         int fps = p.getInt("fps", 60);
 
-        ContentValues values = new ContentValues();
-        values.put(MediaStore.Video.Media.DISPLAY_NAME, "AlterEgo_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date()) + ".mp4");
-        values.put(MediaStore.Video.Media.MIME_TYPE, "video/mp4");
-        values.put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/AlterEgo");
-        values.put(MediaStore.Video.Media.IS_PENDING, 1);
-        uri = getContentResolver().insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values);
+        uri = Videos.create(this, "AlterEgo_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date()) + ".mp4");
+        if (uri == null) throw new java.io.IOException("no se pudo crear el archivo");
         file = getContentResolver().openFileDescriptor(uri, "rw");
         journal = new Journal(this, uri);
         muxer = new MediaMuxer(file.getFileDescriptor(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
@@ -208,6 +203,7 @@ public class RecorderService extends Service implements SensorEventListener {
             vf.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
             vf.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
             vf.setFloat("max-fps-to-encoder", fps);
+            vf.setInteger(MediaFormat.KEY_PRIORITY, 0);
             vf.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 1_000_000 / fps);
             video = MediaCodec.createEncoderByType("video/avc");
             try {
@@ -222,7 +218,7 @@ public class RecorderService extends Service implements SensorEventListener {
         }
         surface = video.createInputSurface();
 
-        setUpAudio(p.getBoolean("noise", true));
+        setUpAudio(p.getBoolean("noise", false));
 
         video.start();
         audio.start();
@@ -230,9 +226,10 @@ public class RecorderService extends Service implements SensorEventListener {
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface, null, null);
 
         videoThread = new Thread(this::videoLoop);
-        audioThread = new Thread(this::audioLoop);
+        engine = new AudioEngine(micRecord, internalRecord, audio, denoiser, micGain, internalGain,
+                end -> drain(audio, audioInfo, end));
         videoThread.start();
-        audioThread.start();
+        engine.start();
 
         startedAt = SystemClock.elapsedRealtime();
         if (p.getBoolean("shakeOn", false)) {
@@ -247,13 +244,15 @@ public class RecorderService extends Service implements SensorEventListener {
 
     private void setUpAudio(boolean noise) throws Exception {
         int min = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT);
-        int size = Math.max(min, FRAMES * 4) * 4;
+        // Medio segundo de margen en cada captura
+        int size = Math.max(min * 4, RATE * 2);
 
         micRecord = new AudioRecord(MediaRecorder.AudioSource.MIC,
                 RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, size);
-        if (noise) denoiser = new Denoiser(Config.of(this).getInt("noiseStrength", 80) / 100f);
+        denoiser = new Denoiser(noise, Config.of(this).getInt("noiseStrength", 60) / 100f);
 
-        if (Config.of(this).getInt("source", Config.BOTH) != Config.MIC_ONLY) {
+        int source = Config.of(this).getInt("source", Config.BOTH);
+        if (source != Config.MIC_ONLY && source != Config.NONE) {
         AudioPlaybackCaptureConfiguration config = new AudioPlaybackCaptureConfiguration.Builder(projection)
                 .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
                 .addMatchingUsage(AudioAttributes.USAGE_GAME)
@@ -273,46 +272,9 @@ public class RecorderService extends Service implements SensorEventListener {
         MediaFormat af = MediaFormat.createAudioFormat("audio/mp4a-latm", RATE, 2);
         af.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC);
         af.setInteger(MediaFormat.KEY_BIT_RATE, 192000);
-        af.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, FRAMES * 4);
+        af.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, Denoiser.FRAME * 4);
         audio = MediaCodec.createEncoderByType("audio/mp4a-latm");
         audio.configure(af, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
-    }
-
-    private void audioLoop() {
-        short[] voice = new short[FRAMES], game = new short[FRAMES * 2], mix = new short[FRAMES * 2];
-        micRecord.startRecording();
-        if (internalRecord != null) internalRecord.startRecording();
-        long first = System.nanoTime() / 1000, total = 0;
-        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-        while (!stopping) {
-            int v = micRecord.read(voice, 0, voice.length);
-            int g = internalRecord == null ? 0 : internalRecord.read(game, 0, game.length, AudioRecord.READ_NON_BLOCKING);
-            if (v <= 0) break;
-            if (denoiser != null) denoiser.apply(voice, v);
-            level = rms(voice, v);
-            if (paused) continue;
-            for (int f = 0; f < v; f++) {
-                for (int c = 0; c < 2; c++) {
-                    int n = f * 2 + c;
-                    float s = voice[f] * micGain + (n < g ? game[n] * internalGain : 0);
-                    mix[n] = (short) Math.max(-32768, Math.min(32767, s));
-                }
-            }
-            int in = audio.dequeueInputBuffer(10_000);
-            if (in >= 0) {
-                ByteBuffer b = audio.getInputBuffer(in);
-                b.clear();
-                b.order(ByteOrder.nativeOrder()).asShortBuffer().put(mix, 0, v * 2);
-                audio.queueInputBuffer(in, 0, v * 4, first + total * 1_000_000 / RATE, 0);
-            }
-            total += v;
-            drain(audio, info, false);
-        }
-        int in = audio.dequeueInputBuffer(100_000);
-        if (in >= 0) {
-            audio.queueInputBuffer(in, 0, 0, first + total * 1_000_000 / RATE, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
-            drain(audio, info, true);
-        }
     }
 
     private void videoLoop() {
@@ -374,7 +336,7 @@ public class RecorderService extends Service implements SensorEventListener {
         boolean saved = false;
         try {
             if (videoThread != null) videoThread.join(3000);
-            if (audioThread != null) audioThread.join(3000);
+            if (engine != null) audioDone = engine.stop();
             if (muxing) {
                 muxer.stop();
                 saved = true;
@@ -389,13 +351,11 @@ public class RecorderService extends Service implements SensorEventListener {
         journal = null;
         if (uri != null) {
             if (saved) {
-                ContentValues v = new ContentValues();
-                v.put(MediaStore.Video.Media.IS_PENDING, 0);
-                getContentResolver().update(uri, v, null, null);
+                Videos.publish(this, uri);
                 if (Config.of(this).getBoolean("popup", true)) popup(uri);
-                else toast("Guardado en Movies/AlterEgo");
+                else toast("Guardado en " + Videos.folderName(this));
             } else if (!failed) {
-                getContentResolver().delete(uri, null, null);
+                Videos.delete(this, uri);
             }
             uri = null;
         }
@@ -425,52 +385,7 @@ public class RecorderService extends Service implements SensorEventListener {
                     .build());
             return;
         }
-        android.content.Context app = getApplicationContext();
-        WindowManager wm = app.getSystemService(WindowManager.class);
-        float d = getResources().getDisplayMetrics().density;
-        android.widget.LinearLayout card = new android.widget.LinearLayout(app);
-        card.setGravity(Gravity.CENTER_VERTICAL);
-        card.setPadding((int) (16 * d), (int) (6 * d), (int) (6 * d), (int) (6 * d));
-        GradientDrawable g = new GradientDrawable();
-        g.setColor(0xF00B2233);
-        g.setCornerRadius(40 * d);
-        g.setStroke((int) (2 * d), 0xFF5FE1FF);
-        card.setBackground(g);
-        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(-2, -2,
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT);
-        lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-        lp.y = (int) (48 * d);
-        Runnable dismiss = () -> {
-            if (card.isAttachedToWindow()) wm.removeViewImmediate(card);
-        };
-        TextView title = new TextView(app);
-        title.setText("Video guardado");
-        title.setTextColor(0xFFFFFFFF);
-        card.addView(title);
-        Intent rename = new Intent(app, RenameActivity.class).setData(saved).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        String[] names = {"Ver", "Nombrar", "✕"};
-        Intent[] actions = {view, rename, null};
-        for (int k = 0; k < names.length; k++) {
-            Intent action = actions[k];
-            TextView button = new TextView(app);
-            button.setText(names[k]);
-            button.setTextColor(0xFF5FE1FF);
-            button.setTextSize(15);
-            button.setPadding((int) (12 * d), (int) (12 * d), (int) (12 * d), (int) (12 * d));
-            button.setOnClickListener(v -> {
-                dismiss.run();
-                if (action == null) return;
-                try {
-                    app.startActivity(action);
-                } catch (Exception e) {
-                    Toast.makeText(app, "No se pudo abrir", Toast.LENGTH_SHORT).show();
-                }
-            });
-            card.addView(button);
-        }
-        wm.addView(card, lp);
-        main.postDelayed(dismiss, 10000);
+        SavedCard.show(getApplicationContext(), saved, view);
     }
 
     private void release() {
@@ -479,7 +394,7 @@ public class RecorderService extends Service implements SensorEventListener {
         try { if (micRecord != null) micRecord.release(); } catch (Exception ignored) { }
         try { if (internalRecord != null) internalRecord.release(); } catch (Exception ignored) { }
         // Solo se libera si el hilo de audio ya terminó de usarlo
-        if (denoiser != null && (audioThread == null || !audioThread.isAlive())) denoiser.release();
+        if (denoiser != null && audioDone) denoiser.release();
         try { if (video != null) video.release(); } catch (Exception ignored) { }
         try { if (audio != null) audio.release(); } catch (Exception ignored) { }
         try { if (surface != null) surface.release(); } catch (Exception ignored) { }
@@ -487,7 +402,7 @@ public class RecorderService extends Service implements SensorEventListener {
         try { if (file != null) file.close(); } catch (Exception ignored) { }
         display = null; projection = null; micRecord = null; internalRecord = null; denoiser = null;
         video = null; audio = null; surface = null; muxer = null; file = null;
-        videoThread = null; audioThread = null;
+        videoThread = null; engine = null; audioDone = true;
         muxing = false;
         videoTrack = audioTrack = -1;
     }

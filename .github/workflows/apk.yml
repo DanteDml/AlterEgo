@@ -22,15 +22,16 @@ jobs:
         with:
           path: ~/.android/debug.keystore
           key: firma-debug-v1
-      - run: gradle :app:assembleDebug
+      - run: gradle :app:assembleRelease
       - run: |
-          cp app/build/outputs/apk/debug/app-debug.apk AlterEgo.apk
+          cp app/build/outputs/apk/release/app-release.apk AlterEgo.apk
           # El número visible sale de versionName; versionCode sigue subiendo para poder actualizar
           version=$(sed -n 's/.*versionName "\(.*\)".*/\1/p' app/build.gradle)
-          if gh release view "v$version" >/dev/null 2>&1; then
-            gh release upload "v$version" AlterEgo.apk --clobber
+          # La etiqueta lleva prefijo para no chocar con etiquetas viejas del repositorio
+          if gh release view "alterego-$version" >/dev/null 2>&1; then
+            gh release upload "alterego-$version" AlterEgo.apk --clobber
           else
-            gh release create "v$version" AlterEgo.apk --target "$GITHUB_SHA" --title "AlterEgo $version" --notes "Descarga AlterEgo.apk e instálalo."
+            gh release create "alterego-$version" AlterEgo.apk --target "$GITHUB_SHA" --title "AlterEgo $version" --notes "Descarga AlterEgo.apk e instálalo."
           fi
         env:
           GH_TOKEN: ${{ github.token }}

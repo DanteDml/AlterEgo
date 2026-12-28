@@ -9,8 +9,10 @@ class Icon extends View {
     static final int MIC = 0, VIDEO = 1, HD = 2, FPS = 3, HQ = 4, ROTATE = 5, TIMER = 6, SHAKE = 7,
             HIDE = 8, POPUP = 9, SINGLE = 10, BUBBLE = 11, RECORD = 12, PAUSE = 13, STOP = 14,
             HOME = 15, BRUSH = 16, USER = 17, PLAY = 18, GEAR = 19, FACE = 20, LOCK = 21,
-            STAR = 22, SAD = 23, ANGRY = 24, LAUGH = 25, SURPRISE = 26, THINK = 27;
+            STAR = 22, SAD = 23, ANGRY = 24, LAUGH = 25, SURPRISE = 26, THINK = 27, NO_USER = 28;
     static final int CYAN = 0xFF5FE1FF;
+    /** Azul de la burbuja y sus opciones, y el mismo al 80 %. */
+    static final int ELECTRIC = 0xFF0A6CFF, FILL = 0xCC0A6CFF, RIM = 0xFF8FD6FF;
 
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
     private int type;
@@ -28,23 +30,23 @@ class Icon extends View {
 
     @Override protected void onDraw(Canvas c) {
         float size = Math.min(getWidth(), getHeight());
-        if (type >= STAR) {
+        if (type >= STAR && type <= THINK) {
             face(c, size);
             return;
         }
         if (ring) {
             p.setStyle(Paint.Style.FILL);
-            p.setColor(0xF00B2233);
+            p.setColor(FILL);
             c.drawCircle(size / 2, size / 2, size * .47f, p);
             p.setStyle(Paint.Style.STROKE);
             p.setStrokeWidth(size * .035f);
-            p.setColor(CYAN);
+            p.setColor(RIM);
             c.drawCircle(size / 2, size / 2, size * .47f, p);
             c.translate(size * .22f, size * .22f);
             size *= .56f;
         }
         c.scale(size / 24, size / 24);
-        p.setColor(CYAN);
+        p.setColor(ring ? 0xFFFFFFFF : CYAN);
         p.setStrokeWidth(1.8f);
         p.setStrokeCap(Paint.Cap.ROUND);
         p.setStrokeJoin(Paint.Join.ROUND);
@@ -168,6 +170,13 @@ class Icon extends View {
                 line(c, 8, 8, 8, 11);
                 line(c, 16, 8, 16, 11);
                 break;
+            case NO_USER:
+                // Silueta tachada dentro de un círculo
+                c.drawCircle(12, 12, 11, p);
+                c.drawCircle(12, 9, 3.2f, p);
+                c.drawArc(6.5f, 13.5f, 17.5f, 24, 200, 140, false, p);
+                line(c, 4.3f, 4.3f, 19.7f, 19.7f);
+                break;
             case PLAY:
                 play(c, 7, 4, 13, 16);
                 break;
@@ -180,12 +189,13 @@ class Icon extends View {
         p.setStrokeCap(Paint.Cap.ROUND);
         p.setStrokeJoin(Paint.Join.ROUND);
         p.setStyle(Paint.Style.FILL);
-        p.setColor(0xF00B2233);
+        p.setColor(FILL);
         c.drawCircle(12, 12, 11.2f, p);
         p.setStyle(Paint.Style.STROKE);
         p.setStrokeWidth(1.1f);
-        p.setColor(CYAN);
+        p.setColor(RIM);
         c.drawCircle(12, 12, 11.2f, p);
+        p.setColor(0xFFFFFFFF);
         p.setStrokeWidth(1.5f);
         switch (type) {
             case STAR:

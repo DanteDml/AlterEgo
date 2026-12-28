@@ -1,13 +1,11 @@
 package com.dantedml.grabadora;
 
-import android.content.ContentValues;
 import android.content.Context;
 import android.media.MediaCodec;
 import android.media.MediaFormat;
 import android.media.MediaMuxer;
 import android.net.Uri;
 import android.os.ParcelFileDescriptor;
-import android.provider.MediaStore;
 
 import java.io.*;
 import java.nio.ByteBuffer;
@@ -24,6 +22,7 @@ class Journal {
     static volatile File current;
 
     private DataOutputStream out;
+    private long flushed;
     private final File file;
 
     static File folder(Context c) {
@@ -72,7 +71,11 @@ class Journal {
             copy.limit(info.offset + info.size);
             copy.position(info.offset);
             write(copy);
-            out.flush();
+            // A disco cada medio segundo, no en cada cuadro
+            if (System.nanoTime() - flushed > 500_000_000L) {
+                out.flush();
+                flushed = System.nanoTime();
+            }
         } catch (IOException e) {
             // Sin espacio: la grabación sigue, solo se pierde la copia de seguridad
             stopWriting();
@@ -104,20 +107,15 @@ class Journal {
 
     static void discard(Context c, File file) {
         try (DataInputStream in = new DataInputStream(new FileInputStream(file))) {
-            c.getContentResolver().delete(Uri.parse(in.readUTF()), null, null);
+            Videos.delete(c, Uri.parse(in.readUTF()));
         } catch (Exception ignored) { }
         file.delete();
     }
 
     /** Arma un MP4 con todo lo que se alcanzó a guardar. Devuelve false si no hay nada útil. */
     static boolean recover(Context c, File file) {
-        ContentValues values = new ContentValues();
-        values.put(MediaStore.Video.Media.DISPLAY_NAME, "AlterEgo_recuperado_"
+        Uri uri = Videos.create(c, "AlterEgo_recuperado_"
                 + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date(file.lastModified())) + ".mp4");
-        values.put(MediaStore.Video.Media.MIME_TYPE, "video/mp4");
-        values.put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/AlterEgo");
-        values.put(MediaStore.Video.Media.IS_PENDING, 1);
-        Uri uri = c.getContentResolver().insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values);
         if (uri == null) return false;
 
         MediaMuxer muxer = null;
@@ -171,12 +169,10 @@ class Journal {
             if (muxer != null) muxer.release();
         }
         if (!saved) {
-            c.getContentResolver().delete(uri, null, null);
+            Videos.delete(c, uri);
             return false;
         }
-        ContentValues done = new ContentValues();
-        done.put(MediaStore.Video.Media.IS_PENDING, 0);
-        c.getContentResolver().update(uri, done, null, null);
+        Videos.publish(c, uri);
         discard(c, file);
         return true;
     }

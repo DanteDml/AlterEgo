@@ -2,16 +2,23 @@ package com.dantedml.grabadora;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.Dialog;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
 import android.media.projection.MediaProjectionConfig;
 import android.media.projection.MediaProjectionManager;
 import android.os.Build;
 import android.os.Bundle;
-import android.widget.Toast;
+import android.view.Gravity;
+import android.widget.*;
 
-/** Pantalla invisible que pide los permisos y arranca la grabación. */
+/** Pantalla invisible que pide los permisos, pregunta por el audio y arranca la grabación. */
 public class CaptureActivity extends Activity {
+    private Dialog dialog;
+
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         if (state != null) return;
@@ -31,6 +38,85 @@ public class CaptureActivity extends Activity {
             finish();
             return;
         }
+        askAudio();
+    }
+
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+
+    private GradientDrawable shape(int fill, int radius, int stroke) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(fill);
+        g.setCornerRadius(dp(radius));
+        if (stroke != 0) g.setStroke(dp(2), stroke);
+        return g;
+    }
+
+    /** Ventanita con los dos interruptores de audio, antes de compartir pantalla. */
+    private void askAudio() {
+        int source = Config.of(this).getInt("source", Config.BOTH);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(16), dp(20), dp(16));
+        box.setBackground(shape(0xF50B1B30, 20, 0xFF1E5570));
+        TextView title = new TextView(this);
+        title.setText("Audio de la grabación");
+        title.setTextSize(17);
+        title.setTextColor(0xFFFFFFFF);
+        title.setPadding(0, 0, 0, dp(6));
+        box.addView(title);
+        Switch internal = option(box, "Audio interno", source == Config.BOTH || source == Config.INTERNAL_ONLY);
+        Switch mic = option(box, "Micrófono", source == Config.BOTH || source == Config.MIC_ONLY);
+
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setPadding(0, dp(12), 0, 0);
+        TextView cancel = button("Cancelar", shape(0, 22, 0), 0xFFB8C7D9);
+        cancel.setOnClickListener(v -> dialog.cancel());
+        TextView start = button("Empezar", shape(0, 22, Icon.ELECTRIC), 0xFFFFFFFF);
+        start.setOnClickListener(v -> {
+            boolean a = internal.isChecked(), b = mic.isChecked();
+            Config.of(this).edit().putInt("source", a && b ? Config.BOTH : a ? Config.INTERNAL_ONLY
+                    : b ? Config.MIC_ONLY : Config.NONE).apply();
+            dialog.setOnDismissListener(null);
+            dialog.dismiss();
+            share();
+        });
+        buttons.addView(cancel, new LinearLayout.LayoutParams(0, dp(44), 1));
+        buttons.addView(start, new LinearLayout.LayoutParams(0, dp(44), 1));
+        box.addView(buttons);
+
+        dialog = new Dialog(this, android.R.style.Theme_DeviceDefault_Dialog_NoActionBar);
+        dialog.setContentView(box, new android.view.ViewGroup.LayoutParams(dp(270), -2));
+        dialog.getWindow().setBackgroundDrawable(new ColorDrawable(0));
+        dialog.setOnDismissListener(d -> finish());
+        dialog.show();
+    }
+
+    private Switch option(LinearLayout box, String name, boolean on) {
+        Switch s = new Switch(this);
+        s.setText(name);
+        s.setTextSize(15);
+        s.setTextColor(0xFFFFFFFF);
+        s.setChecked(on);
+        s.setPadding(0, dp(10), 0, dp(10));
+        s.setThumbTintList(new ColorStateList(new int[][]{{android.R.attr.state_checked}, {}},
+                new int[]{Icon.ELECTRIC, 0xFFB8C7D9}));
+        box.addView(s, new LinearLayout.LayoutParams(-1, -2));
+        return s;
+    }
+
+    private TextView button(String name, GradientDrawable background, int color) {
+        TextView t = new TextView(this);
+        t.setText(name);
+        t.setTextSize(15);
+        t.setTextColor(color);
+        t.setGravity(Gravity.CENTER);
+        t.setBackground(background);
+        return t;
+    }
+
+    private void share() {
         MediaProjectionManager m = getSystemService(MediaProjectionManager.class);
         Intent ask = Build.VERSION.SDK_INT >= 34 && !Config.of(this).getBoolean("single", false)
                 ? m.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
@@ -45,5 +131,13 @@ public class CaptureActivity extends Activity {
                     .putExtra("data", data));
         }
         finish();
+    }
+
+    @Override protected void onDestroy() {
+        if (dialog != null) {
+            dialog.setOnDismissListener(null);
+            dialog.dismiss();
+        }
+        super.onDestroy();
     }
 }

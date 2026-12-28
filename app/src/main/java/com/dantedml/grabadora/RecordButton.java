@@ -60,9 +60,17 @@ class RecordButton extends View {
         paint.setStrokeWidth(c * .045f);
         paint.setColor(0xFFD5F8FF);
         canvas.drawCircle(c, c, r, paint);
-        canvas.drawCircle(c, c, r * .52f, paint);
+        // Silueta de una cámara de video
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(Color.WHITE);
-        canvas.drawCircle(c, c, r * .34f, paint);
+        float u = r / 12f;
+        canvas.drawRoundRect(c - 6.5f * u, c - 4 * u, c + 2.5f * u, c + 4 * u, 1.5f * u, 1.5f * u, paint);
+        Path lens = new Path();
+        lens.moveTo(c + 3.3f * u, c - 1.3f * u);
+        lens.lineTo(c + 7 * u, c - 3.6f * u);
+        lens.lineTo(c + 7 * u, c + 3.6f * u);
+        lens.lineTo(c + 3.3f * u, c + 1.3f * u);
+        lens.close();
+        canvas.drawPath(lens, paint);
     }
 }
