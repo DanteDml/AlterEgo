@@ -7,7 +7,6 @@ import android.hardware.*;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
 import android.media.*;
-import android.media.audiofx.NoiseSuppressor;
 import android.media.projection.MediaProjection;
 import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
@@ -52,7 +51,7 @@ public class RecorderService extends Service implements SensorEventListener {
     private boolean muxing;
     private int videoTrack = -1, audioTrack = -1;
     private AudioRecord micRecord, internalRecord;
-    private NoiseSuppressor suppressor;
+    private Denoiser denoiser;
     private float micGain, internalGain;
     private Thread videoThread, audioThread;
     private Uri uri;
@@ -243,12 +242,12 @@ public class RecorderService extends Service implements SensorEventListener {
         audioThread.start();
 
         startedAt = SystemClock.elapsedRealtime();
-        if (p.getBoolean("shake", true)) {
+        if (p.getBoolean("shakeOn", false)) {
             SensorManager sm = getSystemService(SensorManager.class);
             Sensor sensor = sm.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
             if (sensor == null) sensor = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
-            // De 14 rad/s (poco sensible) a 4 rad/s (muy sensible)
-            shakeThreshold = 14 - p.getInt("shakeLevel", 50) * 0.1f;
+            // De 12 rad/s (poco sensible) a 2 rad/s (muy sensible); 50% son 7 rad/s
+            shakeThreshold = 12 - p.getInt("shakeSens", 50) * 0.1f;
             sm.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME);
         }
     }
@@ -257,12 +256,9 @@ public class RecorderService extends Service implements SensorEventListener {
         int min = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT);
         int size = Math.max(min, FRAMES * 4) * 4;
 
-        micRecord = new AudioRecord(noise ? MediaRecorder.AudioSource.VOICE_RECOGNITION : MediaRecorder.AudioSource.MIC,
+        micRecord = new AudioRecord(MediaRecorder.AudioSource.MIC,
                 RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, size);
-        if (noise && NoiseSuppressor.isAvailable()) {
-            suppressor = NoiseSuppressor.create(micRecord.getAudioSessionId());
-            if (suppressor != null) suppressor.setEnabled(true);
-        }
+        if (noise) denoiser = new Denoiser(Config.of(this).getInt("noiseStrength", 80) / 100f);
 
         if (Config.of(this).getInt("source", Config.BOTH) != Config.MIC_ONLY) {
         AudioPlaybackCaptureConfiguration config = new AudioPlaybackCaptureConfiguration.Builder(projection)
@@ -299,6 +295,7 @@ public class RecorderService extends Service implements SensorEventListener {
             int v = micRecord.read(voice, 0, voice.length);
             int g = internalRecord == null ? 0 : internalRecord.read(game, 0, game.length, AudioRecord.READ_NON_BLOCKING);
             if (v <= 0) break;
+            if (denoiser != null) denoiser.apply(voice, v);
             level = rms(voice, v);
             if (paused) continue;
             for (int f = 0; f < v; f++) {
@@ -430,13 +427,12 @@ public class RecorderService extends Service implements SensorEventListener {
         android.content.Context app = getApplicationContext();
         WindowManager wm = app.getSystemService(WindowManager.class);
         float d = getResources().getDisplayMetrics().density;
-        TextView card = new TextView(app);
-        card.setText("▶  Video guardado. Toca para verlo");
-        card.setTextColor(0xFFFFFFFF);
-        card.setPadding((int) (20 * d), (int) (16 * d), (int) (20 * d), (int) (16 * d));
+        android.widget.LinearLayout card = new android.widget.LinearLayout(app);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding((int) (16 * d), (int) (6 * d), (int) (6 * d), (int) (6 * d));
         GradientDrawable g = new GradientDrawable();
         g.setColor(0xF00B2233);
-        g.setCornerRadius(16 * d);
+        g.setCornerRadius(40 * d);
         g.setStroke((int) (2 * d), 0xFF5FE1FF);
         card.setBackground(g);
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(-2, -2,
@@ -445,18 +441,35 @@ public class RecorderService extends Service implements SensorEventListener {
         lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
         lp.y = (int) (48 * d);
         Runnable dismiss = () -> {
-            if (card.isAttachedToWindow()) wm.removeView(card);
+            if (card.isAttachedToWindow()) wm.removeViewImmediate(card);
         };
-        card.setOnClickListener(v -> {
-            try {
-                app.startActivity(view);
-            } catch (Exception e) {
-                Toast.makeText(app, "No hay reproductor de video", Toast.LENGTH_SHORT).show();
-            }
-            dismiss.run();
-        });
+        TextView title = new TextView(app);
+        title.setText("Video guardado");
+        title.setTextColor(0xFFFFFFFF);
+        card.addView(title);
+        Intent rename = new Intent(app, RenameActivity.class).setData(saved).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        String[] names = {"Ver", "Nombrar", "✕"};
+        Intent[] actions = {view, rename, null};
+        for (int k = 0; k < names.length; k++) {
+            Intent action = actions[k];
+            TextView button = new TextView(app);
+            button.setText(names[k]);
+            button.setTextColor(0xFF5FE1FF);
+            button.setTextSize(15);
+            button.setPadding((int) (12 * d), (int) (12 * d), (int) (12 * d), (int) (12 * d));
+            button.setOnClickListener(v -> {
+                dismiss.run();
+                if (action == null) return;
+                try {
+                    app.startActivity(action);
+                } catch (Exception e) {
+                    Toast.makeText(app, "No se pudo abrir", Toast.LENGTH_SHORT).show();
+                }
+            });
+            card.addView(button);
+        }
         wm.addView(card, lp);
-        main.postDelayed(dismiss, 6000);
+        main.postDelayed(dismiss, 10000);
     }
 
     private void release() {
@@ -464,13 +477,14 @@ public class RecorderService extends Service implements SensorEventListener {
         try { if (projection != null) projection.stop(); } catch (Exception ignored) { }
         try { if (micRecord != null) micRecord.release(); } catch (Exception ignored) { }
         try { if (internalRecord != null) internalRecord.release(); } catch (Exception ignored) { }
-        try { if (suppressor != null) suppressor.release(); } catch (Exception ignored) { }
+        // Solo se libera si el hilo de audio ya terminó de usarlo
+        if (denoiser != null && (audioThread == null || !audioThread.isAlive())) denoiser.release();
         try { if (video != null) video.release(); } catch (Exception ignored) { }
         try { if (audio != null) audio.release(); } catch (Exception ignored) { }
         try { if (surface != null) surface.release(); } catch (Exception ignored) { }
         try { if (muxer != null) muxer.release(); } catch (Exception ignored) { }
         try { if (file != null) file.close(); } catch (Exception ignored) { }
-        display = null; projection = null; micRecord = null; internalRecord = null; suppressor = null;
+        display = null; projection = null; micRecord = null; internalRecord = null; denoiser = null;
         video = null; audio = null; surface = null; muxer = null; file = null;
         videoThread = null; audioThread = null;
         muxing = false;

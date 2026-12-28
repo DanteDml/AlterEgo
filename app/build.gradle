@@ -1,12 +1,14 @@
 plugins { id "com.android.application" }
 android {
     namespace "com.dantedml.grabadora"
+    externalNativeBuild { cmake { path "src/main/cpp/CMakeLists.txt" } }
     compileSdk 35
     defaultConfig {
         applicationId "com.dantedml.grabadora"
         minSdk 29
         targetSdk 35
         versionCode Integer.parseInt(System.getenv("GITHUB_RUN_NUMBER") ?: "1")
-        versionName "0.4"
+        versionName "0.5"
+        ndk { abiFilters "arm64-v8a" }
     }
 }

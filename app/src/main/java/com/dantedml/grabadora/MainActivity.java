@@ -30,6 +30,7 @@ public class MainActivity extends Activity {
     private Button collectionTab, settingsTab;
     private boolean showingSettings;
     private ScrollView scroll;
+    private final android.util.LruCache<String, Bitmap> thumbs = new android.util.LruCache<>(60);
     private final Mic mic = new Mic();
     private final android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
     private ProgressBar meter;
@@ -65,14 +66,34 @@ public class MainActivity extends Activity {
 
         content = column();
         content.setPadding(dp(14), dp(10), dp(14), dp(24));
-        scroll = new ScrollView(this);
+        scroll = new SwipeScroll(this, direction -> {
+            if ((direction > 0) != showingSettings) show(direction > 0);
+        });
         scroll.addView(content);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
 
-        Button record = new Button(this);
-        record.setText("● Grabar");
+        TextView record = text("●  Grabar", 16, BG);
+        record.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        record.setPadding(dp(22), dp(14), dp(24), dp(14));
+        GradientDrawable pill = new GradientDrawable();
+        pill.setColor(Icon.CYAN);
+        pill.setCornerRadius(dp(30));
+        record.setBackground(pill);
+        record.setOnTouchListener((v, e) -> {
+            if (e.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) {
+                v.animate().scaleX(.85f).scaleY(.85f).setDuration(90).start();
+            } else if (e.getActionMasked() == android.view.MotionEvent.ACTION_UP
+                    || e.getActionMasked() == android.view.MotionEvent.ACTION_CANCEL) {
+                v.animate().scaleX(1).scaleY(1).setDuration(260)
+                        .setInterpolator(new android.view.animation.OvershootInterpolator(4)).start();
+            }
+            return false;
+        });
         record.setOnClickListener(v -> startActivity(new Intent(this, CaptureActivity.class)));
-        root.addView(record);
+        LinearLayout.LayoutParams corner = new LinearLayout.LayoutParams(-2, -2);
+        corner.gravity = Gravity.LEFT;
+        corner.setMargins(dp(18), dp(6), 0, dp(14));
+        root.addView(record, corner);
         setContentView(root);
         showingSettings = getIntent().getBooleanExtra("settings", false);
     }
@@ -131,8 +152,8 @@ public class MainActivity extends Activity {
                 int db = Mic.db(mic.level(), prefs);
                 // La barra y el umbral comparten la escala de -70 a -10 dB
                 meter.setProgress(Math.max(0, Math.min(60, db + 70)));
-                meter.setSecondaryProgress(prefs.getInt("threshold", -42) + 70);
-                boolean talking = db > prefs.getInt("threshold", -42);
+                meter.setSecondaryProgress(prefs.getInt("threshold", -39) + 70);
+                boolean talking = db > prefs.getInt("threshold", -39);
                 meterText.setText(Mic.deviceName(MainActivity.this) + " · " + db + " dB"
                         + (talking ? " · ¡Hablando!" : ""));
                 meter.setProgressTintList(ColorStateList.valueOf(talking ? 0xFF4CE06A : Icon.CYAN));
@@ -145,12 +166,20 @@ public class MainActivity extends Activity {
 
     private void show(boolean settings) {
         int y = settings == showingSettings ? scroll.getScrollY() : 0;
+        boolean changed = settings != showingSettings;
         showingSettings = settings;
         collectionTab.setTextColor(settings ? GRAY : Icon.CYAN);
         settingsTab.setTextColor(settings ? Icon.CYAN : GRAY);
         content.removeAllViews();
         if (settings) buildSettings(); else buildCollection();
         scroll.post(() -> scroll.scrollTo(0, y));
+        if (changed) {
+            // La pestaña nueva entra deslizándose desde su lado
+            int width = getResources().getDisplayMetrics().widthPixels;
+            content.setTranslationX(settings ? width : -width);
+            content.animate().translationX(0).setDuration(260)
+                    .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+        }
     }
 
     private Button tab(String name, boolean settings) {
@@ -163,7 +192,42 @@ public class MainActivity extends Activity {
 
     // ---------- Colección ----------
 
+    /** Almacenamiento usado y total, y el ajuste de batería de la app. */
+    private void buildStatus() {
+        LinearLayout box = column();
+        box.setBackground(card());
+        box.setPadding(dp(14), dp(12), dp(14), dp(12));
+        long total = 0, free = 0;
+        try {
+            android.app.usage.StorageStatsManager stats = getSystemService(android.app.usage.StorageStatsManager.class);
+            total = stats.getTotalBytes(android.os.storage.StorageManager.UUID_DEFAULT);
+            free = stats.getFreeBytes(android.os.storage.StorageManager.UUID_DEFAULT);
+        } catch (java.io.IOException ignored) { }
+        box.addView(text("Almacenamiento: " + android.text.format.Formatter.formatShortFileSize(this, total - free)
+                + " / " + android.text.format.Formatter.formatShortFileSize(this, total), 15, 0xFFFFFFFF));
+        ProgressBar used = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        used.setMax(1000);
+        used.setProgress(total > 0 ? (int) ((total - free) * 1000 / total) : 0);
+        used.setProgressTintList(ColorStateList.valueOf(Icon.CYAN));
+        box.addView(used, new LinearLayout.LayoutParams(-1, dp(18)));
+
+        boolean free_ = getSystemService(android.os.PowerManager.class).isIgnoringBatteryOptimizations(getPackageName());
+        TextView battery = text("Batería: " + (free_ ? "Sin restricciones" : "Con ahorro de batería")
+                + "  ·  Cambiar", 14, Icon.CYAN);
+        battery.setPadding(0, dp(10), 0, dp(4));
+        battery.setOnClickListener(v -> {
+            Uri app = Uri.parse("package:" + getPackageName());
+            startActivity(free_ ? new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, app)
+                    : new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, app));
+        });
+        box.addView(battery);
+        box.addView(text(free_ ? "Para volver al ahorro: entra en Ahorro de batería y elige la opción."
+                : "Sin restricciones evita que el sistema cierre la burbuja.", 12, GRAY));
+        addCard(content, box);
+    }
+
     private void buildCollection() {
+        buildStatus();
         String[] cols = {MediaStore.Video.Media._ID, MediaStore.Video.Media.DISPLAY_NAME,
                 MediaStore.Video.Media.DATE_ADDED, MediaStore.Video.Media.DURATION, MediaStore.Video.Media.SIZE};
         String where = MediaStore.Video.Media.RELATIVE_PATH + " LIKE 'Movies/AlterEgo%' OR "
@@ -188,12 +252,7 @@ public class MainActivity extends Activity {
                 item.setPadding(dp(10), dp(10), dp(10), dp(10));
                 ImageView thumb = new ImageView(this);
                 thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                new Thread(() -> {
-                    try {
-                        Bitmap b = getContentResolver().loadThumbnail(uri, new Size(320, 320), null);
-                        thumb.post(() -> thumb.setImageBitmap(b));
-                    } catch (Exception ignored) { }
-                }).start();
+                loadCover(uri, thumb);
                 item.addView(thumb, dp(72), dp(72));
                 LinearLayout words = column();
                 words.setPadding(dp(12), 0, 0, 0);
@@ -210,6 +269,33 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Portada: un cuadro de la mitad del video. */
+    private void loadCover(Uri uri, ImageView view) {
+        Bitmap saved = thumbs.get(uri.toString());
+        if (saved != null) {
+            view.setImageBitmap(saved);
+            return;
+        }
+        view.setBackgroundColor(0xFF17344A);
+        new Thread(() -> {
+            android.media.MediaMetadataRetriever video = new android.media.MediaMetadataRetriever();
+            try {
+                video.setDataSource(this, uri);
+                String length = video.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION);
+                long middle = length == null ? 0 : Long.parseLong(length) * 500;
+                Bitmap frame = video.getScaledFrameAtTime(middle,
+                        android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 320, 320);
+                if (frame != null) {
+                    thumbs.put(uri.toString(), frame);
+                    view.post(() -> view.setImageBitmap(frame));
+                }
+            } catch (Exception ignored) {
+            } finally {
+                try { video.release(); } catch (Exception ignored) { }
+            }
+        }).start();
+    }
+
     private void open(Uri uri) {
         try {
             startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(uri, "video/mp4")
@@ -220,11 +306,13 @@ public class MainActivity extends Activity {
     }
 
     private void options(Uri uri, String name) {
-        new AlertDialog.Builder(this).setTitle(name).setItems(new String[]{"Compartir", "Eliminar"}, (d, which) -> {
+        new AlertDialog.Builder(this).setTitle(name).setItems(new String[]{"Compartir", "Cambiar nombre", "Eliminar"}, (d, which) -> {
             if (which == 0) {
                 startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("video/mp4")
                         .putExtra(Intent.EXTRA_STREAM, uri)
                         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Compartir"));
+            } else if (which == 1) {
+                startActivity(new Intent(this, RenameActivity.class).setData(uri));
             } else {
                 new AlertDialog.Builder(this).setMessage("¿Eliminar " + name + "?")
                         .setPositiveButton("Eliminar", (a, b) -> {
@@ -248,7 +336,11 @@ public class MainActivity extends Activity {
                 new int[]{Config.BOTH, Config.MIC_ONLY, Config.INTERNAL_ONLY});
         slider(audio, "Volumen del micrófono", "mic", 0, 200, 100, "%");
         slider(audio, "Volumen del audio interno", "internal", 0, 200, 100, "%");
+        help(audio, "Súbelo si algo se oye muy bajo. Más de 100% amplifica y puede saturar.");
         toggle(audio, "Reducción de ruido", -1, "noise", true);
+        help(audio, "Quita ventilador, estática y ruidos de fondo de tu voz. No toca el audio del juego.");
+        slider(audio, "Fuerza de la reducción", "noiseStrength", 0, 100, 80, "%");
+        help(audio, "Si tu voz suena rara, bájala. Si se cuela ruido, súbela.");
 
         LinearLayout video = section("Video", Icon.VIDEO);
         title(video, "Resolución", Icon.HD);
@@ -259,15 +351,18 @@ public class MainActivity extends Activity {
                 new int[]{15, 24, 30, 45, 60, 90, 120});
         title(video, "Calidad", Icon.HQ);
         slider(video, "Bitrate", "bitrate", 1, 16, 12, " Mbps");
+        help(video, "Más Mbps = mejor imagen y archivos más pesados.");
         title(video, "Orientación", Icon.ROTATE);
         choice(video, "orientation", Config.ADAPTIVE, new String[]{"Horizontal", "Vertical", "Adaptable"},
                 new int[]{Config.HORIZONTAL, Config.VERTICAL, Config.ADAPTIVE});
+        help(video, "Adaptable usa la posición del teléfono al empezar; la forma del video ya no cambia después.");
 
         LinearLayout control = section("Control", -1);
         title(control, "Conteo antes de grabar", Icon.TIMER);
         choice(control, "countdown", 3, new String[]{"No", "3 s", "5 s", "10 s"}, new int[]{0, 3, 5, 10});
-        toggle(control, "Agitar para detener", Icon.SHAKE, "shake", true);
-        slider(control, "Sensibilidad al agitar", "shakeLevel", 1, 100, 50, "%");
+        toggle(control, "Agitar para detener", Icon.SHAKE, "shakeOn", false);
+        slider(control, "Sensibilidad al agitar", "shakeSens", 1, 100, 50, "%");
+        help(control, "Más alto = se detiene con una sacudida más suave.");
         toggle(control, "Ocultar burbuja al grabar", Icon.HIDE, "hide", false);
         toggle(control, "Aviso al terminar de grabar", Icon.POPUP, "popup", true);
         toggle(control, "Grabar una sola app", Icon.SINGLE, "single", false);
@@ -300,6 +395,11 @@ public class MainActivity extends Activity {
         box.addView(text("Arrástralo para moverlo, pellízcalo para cambiar su tamaño y tócalo para las expresiones.",
                 12, GRAY));
 
+        slider(box, "Opacidad del modelo", "opacity", 20, 100, 100, "%");
+        help(box, "Menos opacidad deja ver el juego a través del personaje.");
+        toggle(box, "Bloquear modelo", -1, "locked", false);
+        help(box, "Los toques pasan al juego (opacidad máxima 80%). Desbloquéalo o cambia de emoción desde la burbuja.");
+
         title(box, "Medidor del micrófono", Icon.MIC);
         meterText = text("", 13, GRAY);
         box.addView(meterText);
@@ -308,9 +408,12 @@ public class MainActivity extends Activity {
         meter.setSecondaryProgressTintList(ColorStateList.valueOf(0xAAFFFFFF));
         box.addView(meter, new LinearLayout.LayoutParams(-1, dp(28)));
         box.addView(text("La boca se abre cuando la barra de color pasa la marca blanca del umbral.", 12, GRAY));
-        slider(box, "Umbral de voz", "threshold", -65, -15, -42, " dB");
+        slider(box, "Umbral de voz", "threshold", -65, -15, -39, " dB");
+        help(box, "Volumen mínimo para abrir la boca. Si se mueve con ruidos, acércalo a -15; si no te capta, a -65.");
         slider(box, "Ganancia (10 = 1x, 40 = 4x)", "gain", 10, 40, 20, "");
-        slider(box, "Suavizado", "smooth", 0, 100, 40, "%");
+        help(box, "Amplifica un micrófono flojo, solo para mover el modelo; no cambia el audio grabado.");
+        slider(box, "Suavizado", "smooth", 0, 100, 50, "%");
+        help(box, "Cuánto sigue moviendo la boca en tus pausas. Más alto = se corta menos.");
         toggle(box, "Movimiento del avatar (saltitos)", -1, "jump", true);
         title(box, "Duración de las expresiones", -1);
         choice(box, "duration", 4, new String[]{"2 s", "4 s", "8 s", "15 s", "Fija"}, new int[]{2, 4, 8, 15, 0});
@@ -431,6 +534,7 @@ public class MainActivity extends Activity {
             @Override public void onProgressChanged(SeekBar s, int value, boolean user) {
                 prefs.edit().putInt(key, value).apply();
                 label.setText(name + ": " + value + unit);
+                OverlayService.refresh();
             }
             @Override public void onStartTrackingTouch(SeekBar s) { }
             @Override public void onStopTrackingTouch(SeekBar s) { }
@@ -439,6 +543,12 @@ public class MainActivity extends Activity {
         r.addView(bar, new LinearLayout.LayoutParams(0, -2, 1));
         r.addView(step("+", v -> bar.setProgress(bar.getProgress() + 1)), dp(40), dp(40));
         parent.addView(r);
+    }
+
+    private void help(LinearLayout parent, String s) {
+        TextView t = text(s, 12, GRAY);
+        t.setPadding(0, 0, 0, dp(6));
+        parent.addView(t);
     }
 
     private TextView step(String s, View.OnClickListener action) {
@@ -460,6 +570,7 @@ public class MainActivity extends Activity {
                 else ensureBubble();
             }
             if (key.equals("model") && !on) overlay(OverlayService.MODEL_OFF);
+            OverlayService.refresh();
         });
         r.addView(s);
     }

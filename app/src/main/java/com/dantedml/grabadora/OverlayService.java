@@ -7,6 +7,8 @@ import android.content.pm.ServiceInfo;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.PixelFormat;
+import android.graphics.Point;
+import android.hardware.display.DisplayManager;
 import android.graphics.drawable.GradientDrawable;
 import android.os.*;
 import android.view.*;
@@ -116,8 +118,14 @@ public class OverlayService extends Service {
         return Math.round(v * getResources().getDisplayMetrics().density);
     }
 
-    private int screenWidth() { return wm.getCurrentWindowMetrics().getBounds().width(); }
-    private int screenHeight() { return wm.getCurrentWindowMetrics().getBounds().height(); }
+    private Point screenSize() {
+        Point size = new Point();
+        getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY).getRealSize(size);
+        return size;
+    }
+
+    private int screenWidth() { return screenSize().x; }
+    private int screenHeight() { return screenSize().y; }
 
     private WindowManager.LayoutParams params(int w, int h, int extraFlags) {
         WindowManager.LayoutParams p = new WindowManager.LayoutParams(w, h,
@@ -285,6 +293,13 @@ public class OverlayService extends Service {
         items.add(item(Icon.HOME, "Inicio", () -> openApp(false)));
         items.add(item(Icon.GEAR, "Ajustes", () -> openApp(true)));
         items.add(item(Icon.BRUSH, "Pincel", this::toggleBrush));
+        if (avatar != null) {
+            boolean locked = Config.of(this).getBoolean("locked", false);
+            items.add(item(Icon.LOCK, locked ? "Desbloquear" : "Bloquear", () -> {
+                Config.of(this).edit().putBoolean("locked", !locked).apply();
+                styleAvatar();
+            }));
+        }
         if (Config.of(this).getBoolean("model", true)) {
             items.add(item(Icon.USER, avatar == null ? "Modelo" : "Quitar", () -> {
                 if (avatar == null) addAvatar(); else removeAvatar();
@@ -313,12 +328,35 @@ public class OverlayService extends Service {
                 if (avatar != null) avatar.express(index);
             }));
         }
-        wave(items);
+        around(items);
+    }
+
+    /** Círculo de opciones alrededor del personaje, siempre dentro de la pantalla. */
+    private void around(ArrayList<Item> items) {
+        int radius = dp(84), margin = radius + dp(36);
+        int cx = Math.max(margin, Math.min(screenWidth() - margin, avatarParams.x + avatarParams.width / 2));
+        int cy = Math.max(margin, Math.min(screenHeight() - margin, avatarParams.y + avatarParams.height / 2));
+        openMenu();
+        for (int n = 0; n < items.size(); n++) {
+            double a = Math.toRadians(-90 + n * 360.0 / items.size());
+            place(items.get(n), n, cx + (int) (Math.cos(a) * radius), cy + (int) (Math.sin(a) * radius), cx, cy);
+        }
+        showWindow();
+    }
+
+    private void openMenu() {
+        closeMenu();
+        menu = new FrameLayout(this);
+        menu.setBackgroundColor(0x55000000);
+        menu.setOnClickListener(v -> closeMenu());
+    }
+
+    private void showWindow() {
+        wm.addView(menu, params(-1, -1, WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN));
     }
 
     /** Las opciones salen una tras otra desde la burbuja (o desde el borde, si no está). */
     private void wave(ArrayList<Item> items) {
-        closeMenu();
         int w = screenWidth(), h = screenHeight();
         boolean left = bubbleBox == null || bubbleParams.x < w / 2;
         int radius = dp(items.size() > 5 ? 112 : 88);
@@ -326,44 +364,44 @@ public class OverlayService extends Service {
         int center = bubbleBox == null ? h / 2 : bubbleParams.y + dp(30);
         int cy = Math.max(radius + dp(40), Math.min(h - radius - dp(56), center));
 
-        menu = new FrameLayout(this);
-        menu.setBackgroundColor(0x55000000);
-        menu.setOnClickListener(v -> closeMenu());
+        openMenu();
         for (int n = 0; n < items.size(); n++) {
-            Item item = items.get(n);
             double a = Math.toRadians(-90 + n * 180.0 / (items.size() - 1));
             int x = cx + (int) (Math.cos(a) * radius) * (left ? 1 : -1);
             int y = cy + (int) (Math.sin(a) * radius);
-
-            LinearLayout box = new LinearLayout(this);
-            box.setOrientation(LinearLayout.VERTICAL);
-            box.setGravity(Gravity.CENTER_HORIZONTAL);
-            box.addView(item.icon, dp(40), dp(40));
-            TextView t = new TextView(this);
-            t.setText(item.name);
-            t.setTextColor(0xFFFFFFFF);
-            t.setTextSize(10);
-            t.setGravity(Gravity.CENTER);
-            t.setShadowLayer(dp(2), 0, 0, 0xFF000000);
-            box.addView(t);
-            box.setOnClickListener(v -> {
-                closeMenu();
-                item.action.run();
-            });
-            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(60), -2);
-            lp.leftMargin = Math.max(0, Math.min(w - dp(60), x - dp(30)));
-            lp.topMargin = y - dp(20);
-            menu.addView(box, lp);
-
-            box.setTranslationX(cx - x);
-            box.setTranslationY(center - y);
-            box.setScaleX(.2f);
-            box.setScaleY(.2f);
-            box.setAlpha(0);
-            box.animate().translationX(0).translationY(0).scaleX(1).scaleY(1).alpha(1)
-                    .setStartDelay(n * 35L).setDuration(260).setInterpolator(new OvershootInterpolator(1.8f)).start();
+            place(items.get(n), n, x, y, cx, center);
         }
-        wm.addView(menu, params(-1, -1, WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN));
+        showWindow();
+    }
+
+    private void place(Item item, int n, int x, int y, int fromX, int fromY) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER_HORIZONTAL);
+        box.addView(item.icon, dp(40), dp(40));
+        TextView t = new TextView(this);
+        t.setText(item.name);
+        t.setTextColor(0xFFFFFFFF);
+        t.setTextSize(10);
+        t.setGravity(Gravity.CENTER);
+        t.setShadowLayer(dp(2), 0, 0, 0xFF000000);
+        box.addView(t);
+        box.setOnClickListener(v -> {
+            closeMenu();
+            item.action.run();
+        });
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(64), -2);
+        lp.leftMargin = Math.max(0, Math.min(screenWidth() - dp(64), x - dp(32)));
+        lp.topMargin = y - dp(20);
+        menu.addView(box, lp);
+
+        box.setTranslationX(fromX - x);
+        box.setTranslationY(fromY - y);
+        box.setScaleX(.2f);
+        box.setScaleY(.2f);
+        box.setAlpha(0);
+        box.animate().translationX(0).translationY(0).scaleX(1).scaleY(1).alpha(1)
+                .setStartDelay(n * 35L).setDuration(260).setInterpolator(new OvershootInterpolator(1.8f)).start();
     }
 
     private void openApp(boolean settings) {
@@ -441,11 +479,10 @@ public class OverlayService extends Service {
         avatar = new Avatar(this, mic::level);
         int width = Config.of(this).getInt("modelWidth", dp(160));
         avatarParams = params(width, height(width), WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS);
-        avatarParams.x = Config.of(this).getInt("modelX", 0);
-        avatarParams.y = Config.of(this).getInt("modelY", screenHeight() - avatarParams.height);
-        keepOnScreen();
+        positionAvatar();
         gestures(avatar);
         wm.addView(avatar, avatarParams);
+        styleAvatar();
     }
 
     private void removeAvatar() {
@@ -456,6 +493,35 @@ public class OverlayService extends Service {
     private int height(int width) {
         Bitmap b = Model.get(this, 0);
         return width * b.getHeight() / b.getWidth();
+    }
+
+    /** La posición se guarda como proporción, para que sirva igual en vertical y horizontal. */
+    private void positionAvatar() {
+        SharedPreferences p = Config.of(this);
+        avatarParams.x = Math.round(p.getFloat("modelFx", 0) * (screenWidth() - avatarParams.width));
+        avatarParams.y = Math.round(p.getFloat("modelFy", 1) * (screenHeight() - avatarParams.height));
+        keepOnScreen();
+    }
+
+    private void saveAvatar() {
+        int freeX = screenWidth() - avatarParams.width, freeY = screenHeight() - avatarParams.height;
+        SharedPreferences.Editor e = Config.of(this).edit().putInt("modelWidth", avatarParams.width);
+        if (freeX != 0) e.putFloat("modelFx", avatarParams.x / (float) freeX);
+        if (freeY != 0) e.putFloat("modelFy", avatarParams.y / (float) freeY);
+        e.apply();
+    }
+
+    /** Aplica opacidad y bloqueo. Bloqueado, los toques pasan al juego. */
+    private void styleAvatar() {
+        if (avatar == null) return;
+        SharedPreferences p = Config.of(this);
+        boolean locked = p.getBoolean("locked", false);
+        float alpha = p.getInt("opacity", 100) / 100f;
+        // Android solo deja pasar los toques si la ventana no supera el 80% de opacidad
+        avatarParams.alpha = locked ? Math.min(.8f, alpha) : alpha;
+        if (locked) avatarParams.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        else avatarParams.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        wm.updateViewLayout(avatar, avatarParams);
     }
 
     /** Siempre queda al menos la mitad del personaje a la vista. */
@@ -475,8 +541,7 @@ public class OverlayService extends Service {
                 int action = e.getActionMasked();
                 if (action == MotionEvent.ACTION_UP) {
                     if (fingers == 1 && travelled < dp(8)) showEmotions();
-                    Config.of(OverlayService.this).edit().putInt("modelWidth", avatarParams.width)
-                            .putInt("modelX", avatarParams.x).putInt("modelY", avatarParams.y).apply();
+                    saveAvatar();
                     return true;
                 }
                 // Centro y separación en coordenadas de pantalla, sin contar el dedo que se levanta
@@ -529,6 +594,7 @@ public class OverlayService extends Service {
         boolean hide = RecorderService.running && Config.of(this).getBoolean("hide", false);
         if (bubbleBox != null) bubbleBox.setVisibility(hide ? View.GONE : View.VISIBLE);
         closeMenu();
+        styleAvatar();
         if (avatar != null && !RecorderService.running) mic.start();
         else mic.stop();
     }
@@ -545,7 +611,7 @@ public class OverlayService extends Service {
                 wm.updateViewLayout(bubbleBox, bubbleParams);
             }
             if (avatar != null) {
-                keepOnScreen();
+                positionAvatar();
                 wm.updateViewLayout(avatar, avatarParams);
             }
         }, 200);

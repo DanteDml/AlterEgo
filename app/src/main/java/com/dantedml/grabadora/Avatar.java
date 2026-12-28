@@ -18,7 +18,7 @@ class Avatar extends ImageView {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Level level;
     private int shown = -1, version, expression;
-    private long expressionUntil, nextBlink, talkingUntil, jumpStart;
+    private long expressionUntil, nextBlink, talkingUntil, jumpStart, voiceSince;
 
     Avatar(Context c, Level level) {
         super(c);
@@ -39,11 +39,18 @@ class Avatar extends ImageView {
         @Override public void run() {
             long now = SystemClock.uptimeMillis();
             SharedPreferences p = Config.of(getContext());
-            boolean voice = Mic.db(level.get(), p) > p.getInt("threshold", -42);
-            if (voice) {
-                if (now >= talkingUntil) jumpStart = now;
-                // Más suavizado = la boca tarda más en darse por callada
-                talkingUntil = now + 60 + p.getInt("smooth", 40) * 4;
+            int threshold = p.getInt("threshold", -39);
+            // Una vez hablando se acepta algo menos de volumen, para que la boca no se corte entre sílabas
+            if (now < talkingUntil) threshold -= 5;
+            if (Mic.db(level.get(), p) > threshold) {
+                if (voiceSince == 0) voiceSince = now;
+                // Un toque en la pantalla dura muy poco: se pide que el sonido se mantenga
+                if (now < talkingUntil || now - voiceSince >= 90) {
+                    if (now >= talkingUntil) jumpStart = now;
+                    talkingUntil = now + 150 + p.getInt("smooth", 50) * 8;
+                }
+            } else {
+                voiceSince = 0;
             }
             boolean talking = now < talkingUntil;
             boolean mouth = talking && (now / 140) % 2 == 0;
@@ -59,8 +66,8 @@ class Avatar extends ImageView {
                 setImageBitmap(Model.get(getContext(), image));
             }
             // Saltitos: se deja un margen arriba para que no se corte la gorra
-            int room = p.getBoolean("jump", true) ? getHeight() / 20 : 0;
-            double phase = ((now - jumpStart) % 320) / 320.0;
+            int room = p.getBoolean("jump", true) ? getHeight() / 55 : 0;
+            double phase = ((now - jumpStart) % 420) / 420.0;
             int up = talking ? (int) (room * Math.sin(phase * Math.PI)) : 0;
             setPadding(0, room - up, 0, up);
             handler.postDelayed(this, talking ? 33 : 60);
