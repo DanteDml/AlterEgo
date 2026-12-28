@@ -53,6 +53,9 @@ class Avatar extends ImageView {
                 voiceSince = 0;
             }
             boolean talking = now < talkingUntil;
+            // Bloqueado se ve transparente, pero se ilumina en cuanto hablas
+            float targetAlpha = p.getBoolean("locked", false) ? (talking ? 1f : .55f) : 1f;
+            setAlpha(getAlpha() + (targetAlpha - getAlpha()) * .3f);
             boolean mouth = talking && (now / 140) % 2 == 0;
             if (now > nextBlink + 160) nextBlink = now + 2500 + (long) (Math.random() * 3000);
             boolean blink = now >= nextBlink;

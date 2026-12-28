@@ -18,9 +18,10 @@ class Denoiser {
             work = new float[FRAME];
     private int position;
 
-    /** strength: 0 = voz original, 1 = filtro completo. */
+    /** strength: 0 = voz original, 1 = filtro completo.
+     *  Nunca se usa el filtro al 100%: dejar algo de voz original evita el sonido robótico. */
     Denoiser(float strength) {
-        mix = strength;
+        mix = .2f + .6f * Math.max(0, Math.min(1, strength));
     }
 
     /** Filtra en el sitio, con un retraso fijo de 10 ms por bloque. */

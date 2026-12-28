@@ -1,0 +1,24 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="512dp" android:height="512dp"
+    android:viewportWidth="512" android:viewportHeight="512">
+    <path android:fillColor="#14101F" android:pathData="M0,0H512V512H0Z"/>
+    <!-- A cian graffiti -->
+    <path android:fillColor="#00E5FF" android:strokeColor="#000000" android:strokeWidth="14"
+        android:fillType="evenOdd"
+        android:pathData="M55,440L165,80L255,80L345,440L262,440L242,350L158,350L138,440ZM200,185L228,295L172,295Z"/>
+    <path android:fillColor="#00E5FF" android:strokeColor="#000000" android:strokeWidth="10"
+        android:pathData="M120,300L285,285L290,330L115,345Z"/>
+    <!-- E magenta = grabadora rectangular -->
+    <path android:fillColor="#FF1493" android:strokeColor="#000000" android:strokeWidth="14"
+        android:pathData="M300,80H495V155H375V220H470V290H375V360H495V440H300Z"/>
+    <!-- Lente lateral -->
+    <path android:fillColor="#0B1026" android:strokeColor="#00E5FF" android:strokeWidth="12"
+        android:pathData="M418,190m-68,0a68,68 0,1 1,136 0a68,68 0,1 1,-136 0"/>
+    <path android:fillColor="#123B5C" android:strokeColor="#FF1493" android:strokeWidth="6"
+        android:pathData="M418,222m-36,0a36,36 0,1 1,72 0a36,36 0,1 1,-72 0"/>
+    <path android:fillColor="#BFF6FF"
+        android:pathData="M398,238m-10,0a10,10 0,1 1,20 0a10,10 0,1 1,-20 0"/>
+    <!-- Punto de grabacion -->
+    <path android:fillColor="#FF2222" android:strokeColor="#000000" android:strokeWidth="6"
+        android:pathData="M462,118m-17,0a17,17 0,1 1,34 0a17,17 0,1 1,-34 0"/>
+</vector>

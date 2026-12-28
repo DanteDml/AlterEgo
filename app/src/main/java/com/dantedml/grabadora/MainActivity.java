@@ -65,19 +65,25 @@ public class MainActivity extends Activity {
         root.addView(tabs);
 
         content = column();
-        content.setPadding(dp(14), dp(10), dp(14), dp(24));
+        content.setPadding(dp(14), dp(10), dp(14), dp(120));
         scroll = new SwipeScroll(this, direction -> {
             if ((direction > 0) != showingSettings) show(direction > 0);
         });
         scroll.addView(content);
-        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        // El botón flota sobre la lista, centrado y un poco arriba del borde inferior
+        FrameLayout body = new FrameLayout(this);
+        body.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
+        root.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
 
-        TextView record = text("●  Grabar", 16, BG);
+        TextView record = text("●  Grabar", 17, BG);
         record.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-        record.setPadding(dp(22), dp(14), dp(24), dp(14));
-        GradientDrawable pill = new GradientDrawable();
-        pill.setColor(Icon.CYAN);
-        pill.setCornerRadius(dp(30));
+        record.setGravity(Gravity.CENTER);
+        record.setPadding(dp(30), dp(15), dp(32), dp(15));
+        record.setElevation(dp(8));
+        GradientDrawable pill = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{Icon.CYAN, 0xFFFF3DD8});
+        pill.setCornerRadius(dp(32));
+        pill.setStroke(dp(2), 0xFFFFFFFF);
         record.setBackground(pill);
         record.setOnTouchListener((v, e) -> {
             if (e.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) {
@@ -90,10 +96,10 @@ public class MainActivity extends Activity {
             return false;
         });
         record.setOnClickListener(v -> startActivity(new Intent(this, CaptureActivity.class)));
-        LinearLayout.LayoutParams corner = new LinearLayout.LayoutParams(-2, -2);
-        corner.gravity = Gravity.LEFT;
-        corner.setMargins(dp(18), dp(6), 0, dp(14));
-        root.addView(record, corner);
+        FrameLayout.LayoutParams corner = new FrameLayout.LayoutParams(-2, -2);
+        corner.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        corner.setMargins(0, 0, 0, dp(72));
+        body.addView(record, corner);
         setContentView(root);
         showingSettings = getIntent().getBooleanExtra("settings", false);
     }
@@ -470,7 +476,7 @@ public class MainActivity extends Activity {
         slider(box, "Opacidad del modelo", "opacity", 20, 100, 100, "%");
         help(box, "Menos opacidad deja ver el juego a través del personaje.");
         toggle(box, "Bloquear modelo", -1, "locked", false);
-        help(box, "Los toques pasan al juego (opacidad máxima 80%). Desbloquéalo o cambia de emoción desde la burbuja.");
+        help(box, "Los toques pasan al juego (opacidad máxima 80%) y se ilumina cuando hablas. Las emociones se abren tocando el modelo; si ocultas la burbuja al grabar, tócalo para pausar, bloquear o detener.");
 
         title(box, "Medidor del micrófono", Icon.MIC);
         meterText = text("", 13, GRAY);

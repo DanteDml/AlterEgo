@@ -28,7 +28,8 @@ class Mic {
             try {
                 int size = Math.max(4096, AudioRecord.getMinBufferSize(16000,
                         AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT));
-                record = new AudioRecord(MediaRecorder.AudioSource.MIC, 16000,
+                // VOICE_RECOGNITION es la fuente pensada para escuchar la voz junto a otros usos del micrófono
+                record = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, 16000,
                         AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, size);
                 record.startRecording();
                 short[] data = new short[1024];

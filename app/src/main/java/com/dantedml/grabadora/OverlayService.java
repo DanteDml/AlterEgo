@@ -33,6 +33,7 @@ public class OverlayService extends Service {
     private Avatar avatar;
     private WindowManager.LayoutParams bubbleParams, avatarParams;
     private ValueAnimator snap;
+    private boolean wasRecording;
 
     /** Al desbloquear la pantalla se vuelve a colocar la burbuja, por si el sistema la dejó congelada. */
     private final BroadcastReceiver screen = new BroadcastReceiver() {
@@ -305,9 +306,29 @@ public class OverlayService extends Service {
                 if (avatar == null) addAvatar(); else removeAvatar();
                 update();
             }));
-            if (avatar != null) items.add(item(Icon.FACE, "Emociones", this::showEmotions));
         }
         wave(items);
+    }
+
+    /** Con la burbuja oculta al grabar, el modelo hace de burbuja: pausa, bloqueo, emociones y detener. */
+    private void showAvatarMenu() {
+        boolean paused = RecorderService.paused;
+        boolean locked = Config.of(this).getBoolean("locked", false);
+        ArrayList<Item> items = new ArrayList<>();
+        items.add(item(paused ? Icon.RECORD : Icon.PAUSE, paused ? "Seguir" : "Pausa",
+                () -> sendRecorder(RecorderService.PAUSE)));
+        if (!Config.of(this).getBoolean("shakeOn", false))
+            items.add(item(Icon.STOP, "Detener", () -> sendRecorder(RecorderService.STOP)));
+        items.add(item(Icon.LOCK, locked ? "Desbloquear" : "Bloquear", () -> {
+            Config.of(this).edit().putBoolean("locked", !locked).apply();
+            styleAvatar();
+        }));
+        items.add(item(Icon.FACE, "Emociones", this::showEmotions));
+        around(items);
+    }
+
+    private boolean avatarControls() {
+        return RecorderService.running && Config.of(this).getBoolean("hide", false);
     }
 
     private void showEmotions() {
@@ -333,7 +354,8 @@ public class OverlayService extends Service {
 
     /** Círculo de opciones alrededor del personaje, siempre dentro de la pantalla. */
     private void around(ArrayList<Item> items) {
-        int radius = dp(84), margin = radius + dp(36);
+        int radius = Math.max(dp(54), Math.min(dp(84), (Math.min(screenWidth(), screenHeight()) - dp(130)) / 2));
+        int margin = radius + dp(36);
         int cx = Math.max(margin, Math.min(screenWidth() - margin, avatarParams.x + avatarParams.width / 2));
         int cy = Math.max(margin, Math.min(screenHeight() - margin, avatarParams.y + avatarParams.height / 2));
         openMenu();
@@ -359,10 +381,12 @@ public class OverlayService extends Service {
     private void wave(ArrayList<Item> items) {
         int w = screenWidth(), h = screenHeight();
         boolean left = bubbleBox == null || bubbleParams.x < w / 2;
-        int radius = dp(items.size() > 5 ? 112 : 88);
+        // En horizontal el alto manda: el radio se achica para que ninguna opción se salga
+        int radius = Math.min(dp(items.size() > 5 ? 112 : 88), Math.max(dp(52), (h - dp(150)) / 2));
         int cx = left ? dp(30) : w - dp(30);
         int center = bubbleBox == null ? h / 2 : bubbleParams.y + dp(30);
-        int cy = Math.max(radius + dp(40), Math.min(h - radius - dp(56), center));
+        int cy = Math.max(radius + dp(36), Math.min(h - radius - dp(72), center));
+        if (h - radius - dp(72) < radius + dp(36)) cy = h / 2;
 
         openMenu();
         for (int n = 0; n < items.size(); n++) {
@@ -392,7 +416,7 @@ public class OverlayService extends Service {
         });
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(64), -2);
         lp.leftMargin = Math.max(0, Math.min(screenWidth() - dp(64), x - dp(32)));
-        lp.topMargin = y - dp(20);
+        lp.topMargin = Math.max(0, Math.min(screenHeight() - dp(78), y - dp(20)));
         menu.addView(box, lp);
 
         box.setTranslationX(fromX - x);
@@ -477,7 +501,16 @@ public class OverlayService extends Service {
     private void addAvatar() {
         if (avatar != null || !Config.of(this).getBoolean("model", true)) return;
         avatar = new Avatar(this, mic::level);
-        int width = Config.of(this).getInt("modelWidth", dp(160));
+        SharedPreferences prefs = Config.of(this);
+        if (!prefs.getBoolean("modelPosV2", false)) {
+            // La posición vieja lo dejaba enorme y cortado abajo: se reinicia una vez
+            prefs.edit().putBoolean("modelPosV2", true).putInt("modelWidth", dp(132))
+                    .putFloat("modelFx", .86f).putFloat("modelFy", .70f).apply();
+        }
+        Bitmap bmp = Model.get(this, 0);
+        int maxWidth = Math.min(screenWidth() / 2,
+                Math.round(screenHeight() * .55f * bmp.getWidth() / bmp.getHeight()));
+        int width = Math.max(dp(70), Math.min(prefs.getInt("modelWidth", dp(132)), maxWidth));
         avatarParams = params(width, height(width), WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS);
         positionAvatar();
         gestures(avatar);
@@ -498,8 +531,8 @@ public class OverlayService extends Service {
     /** La posición se guarda como proporción, para que sirva igual en vertical y horizontal. */
     private void positionAvatar() {
         SharedPreferences p = Config.of(this);
-        avatarParams.x = Math.round(p.getFloat("modelFx", 0) * (screenWidth() - avatarParams.width));
-        avatarParams.y = Math.round(p.getFloat("modelFy", 1) * (screenHeight() - avatarParams.height));
+        avatarParams.x = Math.round(p.getFloat("modelFx", .86f) * (screenWidth() - avatarParams.width));
+        avatarParams.y = Math.round(p.getFloat("modelFy", .70f) * (screenHeight() - avatarParams.height));
         keepOnScreen();
     }
 
@@ -517,18 +550,20 @@ public class OverlayService extends Service {
         SharedPreferences p = Config.of(this);
         boolean locked = p.getBoolean("locked", false);
         float alpha = p.getInt("opacity", 100) / 100f;
-        // Android solo deja pasar los toques si la ventana no supera el 80% de opacidad
-        avatarParams.alpha = locked ? Math.min(.8f, alpha) : alpha;
-        if (locked) avatarParams.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        // Android solo deja pasar los toques si la ventana no supera el 80% de opacidad.
+        // Pero si la burbuja está oculta grabando, el modelo debe seguir tocable para controlarla.
+        boolean passThrough = locked && !avatarControls();
+        avatarParams.alpha = passThrough ? Math.min(.8f, alpha) : alpha;
+        if (passThrough) avatarParams.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
         else avatarParams.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
         wm.updateViewLayout(avatar, avatarParams);
     }
 
-    /** Siempre queda al menos la mitad del personaje a la vista. */
+    /** El personaje siempre queda completo dentro de la pantalla, también al rotar. */
     private void keepOnScreen() {
         WindowManager.LayoutParams p = avatarParams;
-        p.x = Math.max(-p.width / 2, Math.min(screenWidth() - p.width / 2, p.x));
-        p.y = Math.max(-p.height / 2, Math.min(screenHeight() - p.height / 2, p.y));
+        p.x = Math.max(0, Math.min(Math.max(0, screenWidth() - p.width), p.x));
+        p.y = Math.max(0, Math.min(Math.max(0, screenHeight() - p.height), p.y));
     }
 
     /** Un dedo mueve, dos dedos cambian el tamaño y un toque abre las emociones. */
@@ -540,7 +575,9 @@ public class OverlayService extends Service {
             @Override public boolean onTouch(View v, MotionEvent e) {
                 int action = e.getActionMasked();
                 if (action == MotionEvent.ACTION_UP) {
-                    if (fingers == 1 && travelled < dp(8)) showEmotions();
+                    if (fingers == 1 && travelled < dp(8)) {
+                        if (avatarControls()) showAvatarMenu(); else showEmotions();
+                    }
                     saveAvatar();
                     return true;
                 }
@@ -565,6 +602,10 @@ public class OverlayService extends Service {
                     travelled = 0;
                 } else if (action == MotionEvent.ACTION_MOVE) {
                     travelled += Math.abs(x - lastX) + Math.abs(y - lastY);
+                    if (Config.of(OverlayService.this).getBoolean("locked", false)) {
+                        lastX = x; lastY = y; lastSpan = span;
+                        return true;
+                    }
                     avatarParams.x += Math.round(x - lastX);
                     avatarParams.y += Math.round(y - lastY);
                     if (n > 1 && lastSpan > 0 && span > 0) {
@@ -592,6 +633,8 @@ public class OverlayService extends Service {
     /** Ajusta la visibilidad de la burbuja y el uso del micrófono propio. */
     private void update() {
         boolean hide = RecorderService.running && Config.of(this).getBoolean("hide", false);
+        if (hide && !wasRecording && avatar == null) addAvatar();
+        wasRecording = RecorderService.running;
         if (bubbleBox != null) bubbleBox.setVisibility(hide ? View.GONE : View.VISIBLE);
         closeMenu();
         styleAvatar();

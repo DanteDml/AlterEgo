@@ -34,7 +34,7 @@ public class RecorderService extends Service implements SensorEventListener {
     static volatile boolean running, paused;
     static volatile int level;
 
-    private TextView countdownView;
+    private PixelDigit countdownView;
     private Runnable countdownStep;
     private long pausedTotal, pausedAt, lastVideoPts;
     private volatile boolean needKey;
@@ -54,6 +54,9 @@ public class RecorderService extends Service implements SensorEventListener {
     private Denoiser denoiser;
     private Journal journal;
     private float micGain, internalGain;
+    private boolean internalOnly;
+    // Estado del limpiador de voz (pasa-altos + anti-click + puerta suave)
+    private float hpIn, hpOut, lastSample, envelope, gateGain = 1;
     private Thread videoThread, audioThread;
     private Uri uri;
     private ParcelFileDescriptor file;
@@ -101,25 +104,23 @@ public class RecorderService extends Service implements SensorEventListener {
         }
         if (Settings.canDrawOverlays(this)) {
             if (countdownView == null) {
-                countdownView = new TextView(this);
-                countdownView.setTextSize(96);
-                countdownView.setTextColor(0xFF5FE1FF);
-                countdownView.setGravity(Gravity.CENTER);
-                GradientDrawable g = new GradientDrawable();
-                g.setShape(GradientDrawable.OVAL);
-                g.setColor(0xDD07121C);
-                countdownView.setBackground(g);
-                int size = Math.round(180 * getResources().getDisplayMetrics().density);
-                getSystemService(WindowManager.class).addView(countdownView, new WindowManager.LayoutParams(
+                countdownView = new PixelDigit(this);
+                int size = Math.round(220 * getResources().getDisplayMetrics().density);
+                WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
                         size, size, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
-                        PixelFormat.TRANSLUCENT));
-                countdownView.setAlpha(.8f);
-                WindowManager.LayoutParams lp = (WindowManager.LayoutParams) countdownView.getLayoutParams();
-                lp.alpha = .8f;
-                getSystemService(WindowManager.class).updateViewLayout(countdownView, lp);
+                        PixelFormat.TRANSLUCENT);
+                lp.gravity = Gravity.CENTER;
+                getSystemService(WindowManager.class).addView(countdownView, lp);
             }
-            countdownView.setText(String.valueOf(seconds));
+            countdownView.setDigit(seconds);
+            // Cada número nace chico, se agranda y se desvanece para dar paso al siguiente
+            countdownView.animate().cancel();
+            countdownView.setScaleX(.55f);
+            countdownView.setScaleY(.55f);
+            countdownView.setAlpha(1f);
+            countdownView.animate().scaleX(1.5f).scaleY(1.5f).alpha(0f).setDuration(950)
+                    .setInterpolator(new android.view.animation.AccelerateInterpolator()).start();
         } else {
             Toast.makeText(this, String.valueOf(seconds), Toast.LENGTH_SHORT).show();
         }
@@ -174,7 +175,8 @@ public class RecorderService extends Service implements SensorEventListener {
     private void start(Intent i) throws Exception {
         SharedPreferences p = Config.of(this);
         int source = p.getInt("source", Config.BOTH);
-        micGain = source == Config.INTERNAL_ONLY ? 0 : p.getInt("mic", 100) / 100f;
+        internalOnly = source == Config.INTERNAL_ONLY;
+        micGain = internalOnly ? 0 : p.getInt("mic", 100) / 100f;
         internalGain = p.getInt("internal", 100) / 100f;
 
         MediaProjectionManager m = getSystemService(MediaProjectionManager.class);
@@ -260,6 +262,9 @@ public class RecorderService extends Service implements SensorEventListener {
 
         micRecord = new AudioRecord(MediaRecorder.AudioSource.MIC,
                 RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, size);
+        if (internalOnly) {
+            try { micRecord.setPrivacySensitive(false); } catch (Exception ignored) { }
+        }
         if (noise) denoiser = new Denoiser(Config.of(this).getInt("noiseStrength", 80) / 100f);
 
         if (Config.of(this).getInt("source", Config.BOTH) != Config.MIC_ONLY) {
@@ -297,8 +302,12 @@ public class RecorderService extends Service implements SensorEventListener {
             int v = micRecord.read(voice, 0, voice.length);
             int g = internalRecord == null ? 0 : internalRecord.read(game, 0, game.length, AudioRecord.READ_NON_BLOCKING);
             if (v <= 0) break;
+            cleanVoice(voice, v);
             if (denoiser != null) denoiser.apply(voice, v);
-            level = rms(voice, v);
+            int voiceLevel = rms(voice, v);
+            // Con Discord ocupando el micrófono Android puede entregar silencio aquí;
+            // en modo solo interno la boca sigue también el nivel del audio interno.
+            level = internalOnly && g > 0 ? Math.max(voiceLevel, rms(game, g) / 2) : voiceLevel;
             if (paused) continue;
             for (int f = 0; f < v; f++) {
                 for (int c = 0; c < 2; c++) {
@@ -321,6 +330,28 @@ public class RecorderService extends Service implements SensorEventListener {
         if (in >= 0) {
             audio.queueInputBuffer(in, 0, 0, first + total * 1_000_000 / RATE, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
             drain(audio, info, true);
+        }
+    }
+
+    /**
+     * Suaviza golpes y clicks de pantalla sin tocar la ganancia elegida:
+     * pasa-altos ~110 Hz contra el golpe grave, límite de salto entre muestras
+     * contra el click seco y puerta suave que baja el fondo cuando no hablas.
+     */
+    private void cleanVoice(short[] data, int n) {
+        for (int i = 0; i < n; i++) {
+            float x = data[i];
+            float y = .985f * (hpOut + x - hpIn);
+            hpIn = x;
+            hpOut = y;
+            float jump = y - lastSample;
+            if (jump > 7000) y = lastSample + 7000;
+            else if (jump < -7000) y = lastSample - 7000;
+            lastSample = y;
+            envelope = Math.max(Math.abs(y), envelope * .9999f);
+            float target = envelope < 320 ? .35f : 1f;
+            gateGain += (target - gateGain) * (target > gateGain ? .005f : .0005f);
+            data[i] = (short) Math.max(-32768, Math.min(32767, y * gateGain));
         }
     }
 
@@ -517,4 +548,39 @@ public class RecorderService extends Service implements SensorEventListener {
     }
 
     @Override public void onAccuracyChanged(Sensor s, int accuracy) { }
+
+    /** Número de bloques cuadrados, tipo pixel art, sin burbuja detrás. */
+    static class PixelDigit extends android.view.View {
+        private static final String[] DIGITS = {
+                "111101101101111", "010110010010111", "111001111100111", "111001111001111",
+                "101101111001001", "111100111001111", "111100111101111", "111001010010010",
+                "111101111101111", "111101111001111"};
+        private final android.graphics.Paint paint = new android.graphics.Paint();
+        private int digit = 3;
+
+        PixelDigit(android.content.Context c) { super(c); }
+
+        void setDigit(int d) {
+            digit = Math.max(0, Math.min(9, d));
+            invalidate();
+        }
+
+        @Override protected void onDraw(android.graphics.Canvas c) {
+            float block = Math.min(getWidth(), getHeight()) / 7f;
+            float x0 = (getWidth() - block * 3) / 2, y0 = (getHeight() - block * 5) / 2;
+            String pattern = DIGITS[digit];
+            for (int pass = 0; pass < 2; pass++) {
+                // Primera pasada: sombra magenta desplazada; segunda: número cian con borde oscuro
+                paint.setColor(pass == 0 ? 0xFFFF3DD8 : 0xFF5FE1FF);
+                float off = pass == 0 ? block * .18f : 0;
+                for (int row = 0; row < 5; row++) {
+                    for (int col = 0; col < 3; col++) {
+                        if (pattern.charAt(row * 3 + col) != '1') continue;
+                        float x = x0 + col * block + off, y = y0 + row * block + off;
+                        c.drawRect(x, y, x + block, y + block, paint);
+                    }
+                }
+            }
+        }
+    }
 }
