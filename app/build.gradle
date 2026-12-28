@@ -11,7 +11,16 @@ android {
         versionName "8"
         ndk { abiFilters "arm64-v8a" }
     }
-    // Compilación final (optimizada) con la misma firma de siempre, para actualizar sin desinstalar
-    buildTypes { release { signingConfig signingConfigs.debug } }
+    // Firma fija guardada en el repositorio (privado): así cada versión se instala sobre la anterior
+    signingConfigs {
+        fija {
+            storeFile file("firma.keystore")
+            storePassword "alterego"
+            keyAlias "alterego"
+            keyPassword "alterego"
+        }
+    }
+    // Compilación final, optimizada
+    buildTypes { release { signingConfig signingConfigs.fija } }
     lint { checkReleaseBuilds false }
 }

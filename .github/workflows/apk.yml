@@ -17,11 +17,6 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
-      # La misma firma entre versiones permite actualizar sin desinstalar
-      - uses: actions/cache@v4
-        with:
-          path: ~/.android/debug.keystore
-          key: firma-debug-v1
       - run: gradle :app:assembleRelease
       - run: |
           cp app/build/outputs/apk/release/app-release.apk AlterEgo.apk
