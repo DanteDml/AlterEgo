@@ -30,6 +30,11 @@ class AudioEngine {
     private volatile long pausedTotal, pausedAt;
     private volatile boolean paused;
     private float limit = 1;
+    // Detector aparte para la boca del modelo: corre en cuanto llega el micrófono, sin esperar la mezcla
+    private final Denoiser mouth = new Denoiser(false, 0);
+    private volatile float heardNow;
+    /** Bloques extra que se atrasa el juego para compensar un micrófono que llega tarde (Bluetooth). */
+    int lateMic;
     /** Microsegundos que se atrasa el audio respecto al video. */
     long delay;
 
@@ -72,6 +77,10 @@ class AudioEngine {
                     filled += n;
                 }
                 queue.offer(data);
+                if (channels == 1) {
+                    mouth.apply(data.clone(), heardNow, false);
+                    RecorderService.level = mouth.speech ? mouth.level : 0;
+                }
             }
         });
         t.start();
@@ -81,7 +90,7 @@ class AudioEngine {
     private void mix() {
         Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO);
         short[] silence = new short[FRAME * 2], mixed = new short[FRAME * 2];
-        short[][] gameDelay = new short[Denoiser.DELAY][];
+        short[][] gameDelay = new short[Denoiser.DELAY + lateMic][];
         float[] sum = new float[FRAME * 2];
         long base = 0, total = 0, blocks = 0;
         boolean stalled = false;
@@ -90,15 +99,15 @@ class AudioEngine {
             while (!stopping) {
                 short[] voice = micQueue.poll(100, TimeUnit.MILLISECONDS);
                 if (voice == null) continue;
-                // La voz se analiza antes de esperar al juego, para que el modelo responda antes
                 filter.apply(voice, heard, false);
-                RecorderService.level = filter.speech ? filter.level : 0;
                 short[] internal = null;
                 if (game != null) {
                     // Si se acumuló de más, se descarta lo viejo para que no se desfase
                     while (gameQueue.size() > micQueue.size() + 8) gameQueue.poll();
                     // Si el juego deja de entregar audio, no se le espera para no atrasar el micrófono
-                    internal = stalled ? gameQueue.poll() : gameQueue.poll(30, TimeUnit.MILLISECONDS);
+                    // Con atraso acumulado tampoco se espera: así nunca se van juntando segundos de retraso
+                    internal = stalled || micQueue.size() > 4 ? gameQueue.poll()
+                            : gameQueue.poll(30, TimeUnit.MILLISECONDS);
                     stalled = internal == null;
                 }
                 if (internal == null) internal = silence;
@@ -108,15 +117,16 @@ class AudioEngine {
                     for (short s : internal) squares += s * s;
                     heard = (float) Math.sqrt(squares / internal.length);
                 }
+                heardNow = heard;
 
                 // El juego se retrasa lo mismo que el filtro retrasa al micrófono
-                int slot = (int) (blocks++ % Denoiser.DELAY);
+                int slot = (int) (blocks++ % gameDelay.length);
                 short[] ready = gameDelay[slot] == null ? silence : gameDelay[slot];
                 gameDelay[slot] = internal;
                 if (paused) continue;
 
                 long now = System.nanoTime() / 1000;
-                if (base == 0) base = now - (FRAME * (1 + Denoiser.DELAY) * 1_000_000L / RATE) + delay;
+                if (base == 0) base = now - (FRAME * (1 + gameDelay.length) * 1_000_000L / RATE) + delay;
                 // Si aun así se perdieron muestras, se rellena el hueco y el audio no se adelanta
                 long behind = (now + delay - base - pausedTotal) * RATE / 1_000_000 - total;
                 if (behind > RATE / 4 && micQueue.isEmpty()) {
@@ -177,6 +187,7 @@ class AudioEngine {
             try { t.join(3000); } catch (InterruptedException ignored) { }
             done &= !t.isAlive();
         }
+        if (micThread == null || !micThread.isAlive()) mouth.release();
         return done;
     }
 }

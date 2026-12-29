@@ -145,16 +145,6 @@ public class OverlayService extends Service {
         }
     }
 
-    /** Al deslizar la app fuera de recientes se cierra todo, salvo que se esté grabando. */
-    @Override public void onTaskRemoved(Intent root) {
-        ComponentName c = root == null ? null : root.getComponent();
-        if (c != null && c.getClassName().equals(MainActivity.class.getName()) && !RecorderService.running
-                // Sin burbuja, la notificación es el acceso a la app: se queda
-                && (canBubble() || avatar != null)) {
-            stopSelf();
-        }
-    }
-
     private int dp(int v) {
         return Math.round(v * getResources().getDisplayMetrics().density);
     }

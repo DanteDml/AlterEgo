@@ -39,6 +39,7 @@ public class MainActivity extends Activity {
     private TextView meterText;
     private boolean visible, recovering, splashPending, ownTrip, wasRecording;
     private View record;
+    private TextView headsetStatus;
     private int section; // 0 videos, 1 dañados, 2 papelera
     private long splashUntil;
     private boolean welcoming;
@@ -264,6 +265,7 @@ public class MainActivity extends Activity {
     private final Runnable meterTick = new Runnable() {
         @Override public void run() {
             if (!visible) return;
+            if (showingSettings) showHeadset();
             if (showingSettings && meter != null && hasMic()) {
                 if (RecorderService.running) mic.stop(); else mic.start(MainActivity.this);
                 int db = Mic.db(RecorderService.running ? mic.level() : mic.raw(), prefs);
@@ -614,11 +616,14 @@ public class MainActivity extends Activity {
         slider(audio, "Fuerza de la reducción", "noiseStrength", 0, 100, 60, "%",
                 "Cuánto limpia. Si tu voz suena rara o cortada, bájala.");
         toggle(audio, "Micrófono Bluetooth", Icon.MIC, "btMic", false);
-        android.media.AudioDeviceInfo headset = Bluetooth.device(this);
-        help(audio, (headset == null ? "Ahora no hay audífonos Bluetooth con micrófono conectados. "
-                : "Detectados: " + headset.getProductName() + ". ")
-                + "Graba con el micrófono de tus audífonos. Android lo pasa a modo llamada: tu voz y lo que "
-                + "oyes en ellos pierden calidad mientras grabas.");
+        headsetStatus = text("", 13, GRAY);
+        headsetStatus.setPadding(0, 0, 0, dp(4));
+        audio.addView(headsetStatus);
+        showHeadset();
+        help(audio, "Graba con el micrófono de tus audífonos. Android lo pasa a modo llamada: baja la calidad, "
+                + "llega con algo de retraso y el juego puede ir a tirones. Para la mejor calidad déjalo apagado.");
+        slider(audio, "Sincronía de audífonos", "btSync", 0, 400, 200, " ms",
+                "Solo con su micrófono. Si tu voz se oye tarde en el video, súbelo; si se adelanta, bájalo.");
 
         buildStorage();
 
@@ -833,6 +838,14 @@ public class MainActivity extends Activity {
                         + "note la diferencia y solo aumente el consumo de batería y almacenamiento.")
                 .setPositiveButton("Entendido", null)
                 .show();
+    }
+
+    private void showHeadset() {
+        if (headsetStatus == null) return;
+        android.media.AudioDeviceInfo found = Bluetooth.device(this);
+        headsetStatus.setText(found == null ? "● Sin audífonos con micrófono detectados"
+                : "● Detectados: " + found.getProductName());
+        headsetStatus.setTextColor(found == null ? 0xFFFF6B7A : 0xFF4CE06A);
     }
 
     // ---------- Dónde se guarda ----------

@@ -35,9 +35,9 @@ class Denoiser {
     /** strength de 0 a 1; solo cuenta si strong. */
     Denoiser(boolean strong, float strength) {
         this.strong = strong;
-        wetAmount = .25f + .45f * strength;
-        // Sin reducción de ruido solo se bajan 8 dB; con ella, de 14 a 36 dB
-        closed = (float) Math.pow(10, -(strong ? 14 + 22 * strength : 8) / 20);
+        wetAmount = .2f + .4f * strength;
+        // Sin reducción de ruido solo se bajan 8 dB; con ella, de 10 a 28 dB
+        closed = (float) Math.pow(10, -(strong ? 10 + 18 * strength : 8) / 20);
         gain = closed;
         double w = 2 * Math.PI * 110 / 48000, alpha = Math.sin(w) / Math.sqrt(2), cos = Math.cos(w);
         double a0 = 1 + alpha;
@@ -89,11 +89,11 @@ class Denoiser {
         loud = rms > Math.max(1500, Math.max(noise * 8, echo * 1.5f)) ? loud + 1 : 0;
         // Camino rápido para la boca: 30 ms seguidos claramente sobre el fondo
         quick = rms > Math.max(250, Math.max(noise * 4, echo * 1.4f)) ? quick + 1 : 0;
-        speech = voiced >= 1 && (voiced >= 2 || voice > .5f) || loud >= 4 || quick >= 3 && voice > .2f;
+        speech = voiced >= 1 && (voiced >= 2 || voice > .5f) || loud >= 4 || quick >= 3 && voice > .35f;
         level = (int) rms;
 
         boolean open = strong ? voiced >= 2 || loud >= 4 || hold > 0 && sound && voice > .25f : sound;
-        if (open) hold = strong ? 25 : 30;
+        if (open) hold = strong ? 40 : 30;
         else if (hold > 0) hold--;
         float target = hold > 0 ? 1 : closed;
         // Abre en un bloque y cierra suave, para que no se oigan saltos de volumen
@@ -103,12 +103,9 @@ class Denoiser {
         // RNNoise entrega con un bloque de retraso, así que su salida del bloque anterior coincide.
         float[] original = dry[(block + 1) % (DELAY + 1)];
         float[] clean = wet[(block + 1) % DELAY];
-        // Hablando se mezcla como siempre; en las pausas sale solo el audio ya limpio
-        float openness = Math.max(0, Math.min(1, (next - closed) / (1 - closed)));
-        float mix = strong ? 1 - (1 - wetAmount) * openness : 0;
         for (int k = 0; k < FRAME; k++) {
             float g = gain + (next - gain) * k / FRAME;
-            float s = original[k] * (1 - mix) + clean[k] * mix;
+            float s = strong ? original[k] * (1 - wetAmount) + clean[k] * wetAmount : original[k];
             data[k] = (short) Math.max(-32768, Math.min(32767, g * s));
         }
         gain = next;

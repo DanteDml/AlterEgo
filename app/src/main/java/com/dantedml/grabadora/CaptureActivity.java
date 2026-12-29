@@ -68,6 +68,19 @@ public class CaptureActivity extends Activity {
         Switch internal = option(box, "Audio interno", source == Config.BOTH || source == Config.INTERNAL_ONLY);
         Switch mic = option(box, "Micrófono", source == Config.BOTH || source == Config.MIC_ONLY);
 
+        android.media.AudioDeviceInfo found = Bluetooth.device(this);
+        Switch headset = null;
+        if (found != null) {
+            TextView status = new TextView(this);
+            status.setText("● Audífonos con micrófono detectados: " + found.getProductName());
+            status.setTextSize(12);
+            status.setTextColor(0xFF4CE06A);
+            status.setPadding(0, dp(8), 0, 0);
+            box.addView(status);
+            headset = option(box, "Usar su micrófono", Config.of(this).getBoolean("btMic", false));
+        }
+        final Switch useHeadset = headset;
+
         LinearLayout buttons = new LinearLayout(this);
         buttons.setPadding(0, dp(12), 0, 0);
         TextView cancel = button("Cancelar", shape(0, 22, 0), 0xFFB8C7D9);
@@ -75,6 +88,9 @@ public class CaptureActivity extends Activity {
         TextView start = button("Empezar", shape(0, 22, Icon.ELECTRIC), 0xFFFFFFFF);
         start.setOnClickListener(v -> {
             boolean a = internal.isChecked(), b = mic.isChecked();
+            if (useHeadset != null) {
+                Config.of(this).edit().putBoolean("btMic", useHeadset.isChecked()).apply();
+            }
             Config.of(this).edit().putInt("source", a && b ? Config.BOTH : a ? Config.INTERNAL_ONLY
                     : b ? Config.MIC_ONLY : Config.NONE).apply();
             dialog.setOnDismissListener(null);

@@ -7,7 +7,7 @@ import android.os.Build;
 
 /** Usa el micrófono de unos audífonos Bluetooth (Android 12 o más). */
 class Bluetooth {
-    private static boolean headset(AudioDeviceInfo d) {
+    static boolean headset(AudioDeviceInfo d) {
         int t = d.getType();
         return t == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
                 || Build.VERSION.SDK_INT >= 31 && t == AudioDeviceInfo.TYPE_BLE_HEADSET;

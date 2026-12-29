@@ -280,7 +280,8 @@ public class RecorderService extends Service implements SensorEventListener {
         }
         surface = video.createInputSurface();
 
-        setUpAudio(p.getBoolean("noise", false));
+        // El micrófono de los audífonos ya viene filtrado y en calidad de llamada: un segundo filtro lo vuelve robótico
+        setUpAudio(p.getBoolean("noise", false) && !bluetooth);
 
         video.start();
         audio.start();
@@ -291,9 +292,11 @@ public class RecorderService extends Service implements SensorEventListener {
         engine = new AudioEngine(micRecord, internalRecord, audio, denoiser, micGain, internalGain,
                 end -> drain(audio, audioInfo, end));
         // La boca tarda un instante en dibujarse: se retrasa igual el audio para que coincidan
-        if (OverlayService.modelShown) engine.delay = 60_000;
+        if (bluetooth) engine.lateMic = p.getInt("btSync", 200) / 10;
+        else if (OverlayService.modelShown) engine.delay = 60_000;
         videoThread.start();
         engine.start();
+        if (bluetooth) main.postDelayed(this::confirmHeadset, 1800);
 
         startedAt = SystemClock.elapsedRealtime();
         clockStart = startedAt;
@@ -309,6 +312,14 @@ public class RecorderService extends Service implements SensorEventListener {
                 if (sensor != null) sm.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME);
             }
         }
+    }
+
+    /** Dice qué micrófono quedó de verdad en uso. */
+    private void confirmHeadset() {
+        if (!running || micRecord == null) return;
+        android.media.AudioDeviceInfo used = micRecord.getRoutedDevice();
+        if (used != null && Bluetooth.headset(used)) toast("✔ Micrófono de " + used.getProductName() + " en uso");
+        else toast("✖ No se usó el micrófono de los audífonos; graba con el del teléfono");
     }
 
     private void setUpAudio(boolean noise) throws Exception {
