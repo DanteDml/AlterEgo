@@ -11,7 +11,7 @@ import android.provider.Settings;
 public class LauncherActivity extends Activity {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        boolean ready = Config.of(this).getBoolean("bubble", true) && Settings.canDrawOverlays(this)
+        boolean ready = Config.of(this).getBoolean("bubble", false) && Settings.canDrawOverlays(this)
                 && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
         if (ready && !OverlayService.bubbleShown) {
             // Sin pantalla propia: no hay animación de "abrir app", solo sale la burbuja

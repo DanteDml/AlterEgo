@@ -30,7 +30,9 @@ public class RenameActivity extends Activity {
     private void save(Uri uri, String text) {
         String clean = text.replaceAll("[\\\\/:*?\"<>|]", " ").trim();
         if (clean.isEmpty()) return;
-        if (Videos.rename(this, uri, clean)) {
+        Uri renamed = Videos.rename(this, uri, clean);
+        if (renamed != null) {
+            setResult(RESULT_OK, new android.content.Intent().setData(renamed));
             Toast.makeText(this, "Guardado como " + clean, Toast.LENGTH_SHORT).show();
         } else {
             Toast.makeText(this, "No se pudo cambiar el nombre (¿ya existe?)", Toast.LENGTH_LONG).show();

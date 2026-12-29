@@ -20,6 +20,9 @@
         <activity android:name=".ActionActivity" android:exported="false" android:taskAffinity=""
             android:excludeFromRecents="true" android:theme="@android:style/Theme.NoDisplay"/>
         <activity android:name=".MainActivity" android:exported="false" android:launchMode="singleTask"/>
+        <activity android:name=".PlayerActivity" android:exported="false" android:taskAffinity=""
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
+            android:excludeFromRecents="true" android:theme="@android:style/Theme.DeviceDefault.Dialog.NoActionBar"/>
         <activity android:name=".RenameActivity" android:exported="false" android:taskAffinity=""
             android:excludeFromRecents="true" android:theme="@android:style/Theme.DeviceDefault.Dialog.NoActionBar"/>
         <activity android:name=".CaptureActivity" android:exported="false" android:taskAffinity=""

@@ -14,7 +14,7 @@ import android.widget.FrameLayout;
  * se pinta como con aerosol. Mientras tanto la app carga detrás. Un toque la salta.
  */
 class Splash extends View {
-    private static final long LENGTH = 5500;
+    private static final long LENGTH = 4000;
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Bitmap back, camera, a, e, name;

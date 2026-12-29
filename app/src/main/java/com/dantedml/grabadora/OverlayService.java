@@ -22,7 +22,7 @@ import java.util.function.BiConsumer;
 
 /** Burbuja flotante, su menú, el pincel y el personaje. */
 public class OverlayService extends Service {
-    static final String POP = "pop", HIDE = "hide", SHOW = "show", QUIT = "quit", MODEL_ON = "modelOn", MODEL_OFF = "modelOff",
+    static final String UNLOCK = "unlock", POP = "pop", HIDE = "hide", SHOW = "show", QUIT = "quit", MODEL_ON = "modelOn", MODEL_OFF = "modelOff",
             MODEL_TOGGLE = "modelToggle", BRUSH = "brush";
     static volatile boolean running, bubbleShown, modelShown;
     // Tras este tiempo sin tocarla, la burbuja se esconde a medias en su borde
@@ -107,9 +107,12 @@ public class OverlayService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
-        if (POP.equals(action) || SHOW.equals(action)) pop();
+        if (POP.equals(action) || SHOW.equals(action)) {
+            if (canBubble()) pop();
+        }
         else if (HIDE.equals(action)) removeBubble();
         else if (MODEL_OFF.equals(action)) removeAvatar();
+        else if (UNLOCK.equals(action)) Config.of(this).edit().putBoolean("locked", false).apply();
         else if (MODEL_ON.equals(action)) addAvatar();
         else if (MODEL_TOGGLE.equals(action)) {
             if (avatar != null) removeAvatar();
@@ -121,7 +124,7 @@ public class OverlayService extends Service {
             update();
             toggleBrush();
             return START_NOT_STICKY;
-        } else if (bubbleBox == null) showBubble();
+        } else if (bubbleBox == null && canBubble()) showBubble();
         update();
         return START_NOT_STICKY;
     }
@@ -145,7 +148,9 @@ public class OverlayService extends Service {
     /** Al deslizar la app fuera de recientes se cierra todo, salvo que se esté grabando. */
     @Override public void onTaskRemoved(Intent root) {
         ComponentName c = root == null ? null : root.getComponent();
-        if (c != null && c.getClassName().equals(MainActivity.class.getName()) && !RecorderService.running) {
+        if (c != null && c.getClassName().equals(MainActivity.class.getName()) && !RecorderService.running
+                // Sin burbuja, la notificación es el acceso a la app: se queda
+                && (canBubble() || avatar != null)) {
             stopSelf();
         }
     }
@@ -191,6 +196,11 @@ public class OverlayService extends Service {
     }
 
     // ---------- Burbuja ----------
+
+    /** La burbuja solo sale si la activaste y le diste el permiso. */
+    private boolean canBubble() {
+        return Config.of(this).getBoolean("bubble", false) && android.provider.Settings.canDrawOverlays(this);
+    }
 
     /** La burbuja aparece de un salto. */
     private void pop() {
@@ -416,7 +426,7 @@ public class OverlayService extends Service {
         boolean locked = Config.of(this).getBoolean("locked", false);
         return item(Icon.LOCK, locked ? "Desbloquear" : "Bloquear", () -> {
             Config.of(this).edit().putBoolean("locked", !locked).apply();
-            styleAvatar();
+            update();
         });
     }
 
@@ -615,6 +625,7 @@ public class OverlayService extends Service {
             wake();
             return;
         }
+        if (!android.provider.Settings.canDrawOverlays(this)) return;
         closeMenu();
         wake();
         main.removeCallbacks(rest);
@@ -719,7 +730,8 @@ public class OverlayService extends Service {
     // ---------- Personaje ----------
 
     private void addAvatar() {
-        if (avatar != null || !Config.of(this).getBoolean("model", true)) return;
+        if (avatar != null || !Config.of(this).getBoolean("model", true)
+                || !android.provider.Settings.canDrawOverlays(this)) return;
         avatar = new Avatar(this, mic::level);
         // Todas las caras cargadas de una vez, para no dar tirones a media grabación
         for (int i = 0; i < Model.KEYS.length; i++) Model.get(this, i).prepareToDraw();
@@ -820,8 +832,9 @@ public class OverlayService extends Service {
             lockButton = new FrameLayout(this);
             Icon icon = new Icon(this, Icon.LOCK);
             icon.ring = true;
+            icon.setAlpha(LOCK_FAINT);
             lockButton.addView(icon, new FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER));
-            lockButton.setOnClickListener(v -> showModelMenu());
+            lockGestures(lockButton, icon);
         }
         int size = dp(48);
         WindowManager.LayoutParams lp = params(size, size, 0);
@@ -830,9 +843,37 @@ public class OverlayService extends Service {
         lp.x = Math.max(0, Math.min(screenWidth() - size, lp.x));
         // Debajo de la barra de estado, donde sí recibe toques
         lp.y = Math.max(dp(36), Math.min(screenHeight() - size, modelTop));
-        lp.alpha = .22f;
+        // La ventana va opaca y solo el dibujo es tenue: una ventana casi transparente puede no recibir toques
         if (add) wm.addView(lockButton, lp);
         else wm.updateViewLayout(lockButton, lp);
+    }
+
+    private static final float LOCK_FAINT = .28f;
+
+    /** Se abre al mantenerlo presionado (o con un toque). Se ilumina para saber que sí te sintió. */
+    private void lockGestures(View button, View icon) {
+        button.setOnTouchListener(new View.OnTouchListener() {
+            private boolean opened;
+            private final Runnable hold = () -> {
+                opened = true;
+                vibrate();
+                showModelMenu();
+            };
+
+            @Override public boolean onTouch(View v, MotionEvent e) {
+                int action = e.getActionMasked();
+                if (action == MotionEvent.ACTION_DOWN) {
+                    opened = false;
+                    icon.setAlpha(1);
+                    main.postDelayed(hold, 350);
+                } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                    main.removeCallbacks(hold);
+                    icon.setAlpha(LOCK_FAINT);
+                    if (action == MotionEvent.ACTION_UP && !opened) showModelMenu();
+                }
+                return true;
+            }
+        });
     }
 
     /** La pantalla giró o cambió de tamaño. */

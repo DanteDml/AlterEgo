@@ -5,6 +5,7 @@ import android.content.*;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.os.Build;
+import android.provider.Settings;
 import android.view.View;
 import android.widget.RemoteViews;
 
@@ -15,9 +16,9 @@ import android.widget.RemoteViews;
 class Panel {
     static final int ID = 2;
     private static final String CHANNEL = "burbuja";
-    private static final int[] CELLS = {R.id.c0, R.id.c1, R.id.c2, R.id.c3};
-    private static final int[] ICONS = {R.id.i0, R.id.i1, R.id.i2, R.id.i3};
-    private static final int[] NAMES = {R.id.t0, R.id.t1, R.id.t2, R.id.t3};
+    private static final int[] CELLS = {R.id.c0, R.id.c1, R.id.c2, R.id.c3, R.id.c4};
+    private static final int[] ICONS = {R.id.i0, R.id.i1, R.id.i2, R.id.i3, R.id.i4};
+    private static final int[] NAMES = {R.id.t0, R.id.t1, R.id.t2, R.id.t3, R.id.t4};
 
     /** Vuelve a dibujar la notificación; la quita si ya no hay nada activo. */
     static void update(Context c) {
@@ -37,32 +38,46 @@ class Panel {
         if (Build.VERSION.SDK_INT >= 31) n.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
 
         boolean rec = RecorderService.running;
-        if (!rec && !OverlayService.bubbleShown) {
+        boolean overlay = Settings.canDrawOverlays(c);
+        boolean wantsBubble = overlay && Config.of(c).getBoolean("bubble", false);
+        boolean bubbleInSight = OverlayService.bubbleShown && !(rec && Config.of(c).getBoolean("hide", false));
+        // Sin burbuja a la vista, un modelo bloqueado se puede soltar desde aquí
+        boolean unlock = OverlayService.modelShown && Config.of(c).getBoolean("locked", false) && !bubbleInSight;
+        if (!rec && wantsBubble && !OverlayService.bubbleShown) {
             PendingIntent show = service(c, 1, OverlayService.class, OverlayService.POP);
-            return n.setContentTitle("AlterEgo activo")
+            n.setContentTitle("AlterEgo activo")
                     .setContentText("Toca para mostrar la burbuja")
                     .setContentIntent(show)
                     .addAction(new Notification.Action.Builder(null, "Mostrar burbuja", show).build())
                     .addAction(new Notification.Action.Builder(null, "Cerrar",
-                            service(c, 2, OverlayService.class, OverlayService.QUIT)).build())
-                    .build();
+                            service(c, 2, OverlayService.class, OverlayService.QUIT)).build());
+            if (unlock) {
+                n.addAction(new Notification.Action.Builder(null, "Desbloquear modelo",
+                        action(c, 9, OverlayService.UNLOCK)).build());
+            }
+            return n.build();
         }
         RemoteViews views = new RemoteViews(c.getPackageName(), R.layout.panel);
+        for (int id : CELLS) views.setViewVisibility(id, View.GONE);
+        int k = 0;
         if (rec) {
             boolean paused = RecorderService.paused;
-            cell(c, views, 0, paused ? Icon.PLAY : Icon.PAUSE, paused ? "Seguir" : "Pausar",
+            cell(c, views, k++, paused ? Icon.PLAY : Icon.PAUSE, paused ? "Seguir" : "Pausar",
                     service(c, 3, RecorderService.class, RecorderService.PAUSE));
-            boolean model = OverlayService.modelShown;
-            cell(c, views, 1, model ? Icon.NO_USER : Icon.USER, model ? "Sin modelo" : "Modelo 2D",
-                    action(c, 4, OverlayService.MODEL_TOGGLE));
-            cell(c, views, 2, Icon.BRUSH, "Pincel", action(c, 5, OverlayService.BRUSH));
-            cell(c, views, 3, Icon.STOP, "Detener", action(c, 6, RecorderService.STOP));
+            // Modelo y pincel necesitan el permiso de mostrar sobre otras apps
+            if (overlay) {
+                boolean model = OverlayService.modelShown;
+                cell(c, views, k++, model ? Icon.NO_USER : Icon.USER, model ? "Sin modelo" : "Modelo 2D",
+                        action(c, 4, OverlayService.MODEL_TOGGLE));
+                cell(c, views, k++, Icon.BRUSH, "Pincel", action(c, 5, OverlayService.BRUSH));
+            }
+            cell(c, views, k++, Icon.STOP, "Detener", action(c, 6, RecorderService.STOP));
         } else {
-            cell(c, views, 0, Icon.RECORD, "Grabar", activity(c, 7, new Intent(c, CaptureActivity.class)));
-            cell(c, views, 1, Icon.HOME, "Inicio", activity(c, 8, new Intent(c, MainActivity.class)));
-            cell(c, views, 2, Icon.EXIT, "Salir", service(c, 2, OverlayService.class, OverlayService.QUIT));
-            views.setViewVisibility(CELLS[3], View.GONE);
+            cell(c, views, k++, Icon.RECORD, "Grabar", activity(c, 7, new Intent(c, CaptureActivity.class)));
+            cell(c, views, k++, Icon.HOME, "Inicio", activity(c, 8, new Intent(c, MainActivity.class)));
+            cell(c, views, k++, Icon.EXIT, "Salir", service(c, 2, OverlayService.class, OverlayService.QUIT));
         }
+        if (unlock) cell(c, views, k, Icon.LOCK, "Desbloquear", action(c, 9, OverlayService.UNLOCK));
         return n.setStyle(new Notification.DecoratedCustomViewStyle())
                 .setCustomContentView(views)
                 .setCustomBigContentView(views)
@@ -76,6 +91,7 @@ class Panel {
         drawing.layout(0, 0, size, size);
         Bitmap b = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
         drawing.draw(new Canvas(b));
+        views.setViewVisibility(CELLS[k], View.VISIBLE);
         views.setImageViewBitmap(ICONS[k], b);
         views.setTextViewText(NAMES[k], name);
         views.setContentDescription(CELLS[k], name);

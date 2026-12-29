@@ -11,7 +11,7 @@ import android.view.WindowManager;
 import android.view.animation.OvershootInterpolator;
 import android.widget.*;
 
-/** Ventana al centro al terminar de grabar: carátula del video y Ver, Nombrar o Cerrar. */
+/** Ventana al centro al terminar de grabar: carátula del video y Nombrar o Cerrar. */
 class SavedCard {
     private static LinearLayout shown;
 
@@ -39,33 +39,39 @@ class SavedCard {
         ImageView cover = new ImageView(app);
         cover.setScaleType(ImageView.ScaleType.FIT_CENTER);
         cover.setBackgroundColor(0xFF000000);
-        card.addView(cover, (int) (232 * d), (int) (132 * d));
+        FrameLayout frame = new FrameLayout(app);
+        frame.addView(cover, -1, -1);
+        TextView sign = new TextView(app);
+        sign.setText("▶");
+        sign.setTextColor(0xFFFFFFFF);
+        sign.setTextSize(22);
+        sign.setGravity(Gravity.CENTER);
+        GradientDrawable circle = new GradientDrawable();
+        circle.setShape(GradientDrawable.OVAL);
+        circle.setColor(Icon.FILL);
+        sign.setBackground(circle);
+        frame.addView(sign, new FrameLayout.LayoutParams((int) (48 * d), (int) (48 * d), Gravity.CENTER));
+        card.addView(frame, (int) (232 * d), (int) (132 * d));
         new Thread(() -> {
             Bitmap b = Videos.cover(app, saved, null);
             if (b != null) cover.post(() -> cover.setImageBitmap(b));
         }).start();
+        // Tocar la carátula abre el mini reproductor
+        frame.setOnClickListener(v -> open(app, wm, card, view));
 
         LinearLayout buttons = new LinearLayout(app);
         Intent rename = new Intent(app, RenameActivity.class).setData(saved).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        String[] names = {"Ver", "Nombrar", "Cerrar"};
-        Intent[] actions = {view, rename, null};
+        String[] names = {"Nombrar", "Cerrar"};
+        Intent[] actions = {rename, null};
         for (int k = 0; k < names.length; k++) {
             Intent action = actions[k];
             TextView button = new TextView(app);
             button.setText(names[k]);
             button.setGravity(Gravity.CENTER);
-            button.setTextColor(k == 2 ? 0xFFB8C7D9 : Icon.CYAN);
+            button.setTextColor(action == null ? 0xFFB8C7D9 : Icon.CYAN);
             button.setTextSize(15);
             button.setPadding(0, (int) (13 * d), 0, (int) (13 * d));
-            button.setOnClickListener(v -> {
-                if (card.isAttachedToWindow()) wm.removeViewImmediate(card);
-                if (action == null) return;
-                try {
-                    app.startActivity(action);
-                } catch (Exception e) {
-                    Toast.makeText(app, "No se pudo abrir", Toast.LENGTH_SHORT).show();
-                }
-            });
+            button.setOnClickListener(v -> open(app, wm, card, action));
             buttons.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
         }
         card.addView(buttons, (int) (232 * d), -2);
@@ -78,5 +84,15 @@ class SavedCard {
         card.setScaleX(.6f);
         card.setScaleY(.6f);
         card.animate().scaleX(1).scaleY(1).setDuration(240).setInterpolator(new OvershootInterpolator(2)).start();
+    }
+
+    private static void open(Context app, WindowManager wm, LinearLayout card, Intent action) {
+        if (card.isAttachedToWindow()) wm.removeViewImmediate(card);
+        if (action == null) return;
+        try {
+            app.startActivity(action);
+        } catch (Exception e) {
+            Toast.makeText(app, "No se pudo abrir", Toast.LENGTH_SHORT).show();
+        }
     }
 }

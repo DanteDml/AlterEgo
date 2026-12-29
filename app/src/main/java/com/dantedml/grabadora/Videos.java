@@ -74,16 +74,17 @@ class Videos {
         }
     }
 
-    static boolean rename(Context c, Uri uri, String name) {
+    /** Devuelve la dirección del video ya renombrado, o null si no se pudo. */
+    static Uri rename(Context c, Uri uri, String name) {
         try {
             if (document(c, uri)) {
-                return DocumentsContract.renameDocument(c.getContentResolver(), uri, name + ".mp4") != null;
+                return DocumentsContract.renameDocument(c.getContentResolver(), uri, name + ".mp4");
             }
             ContentValues v = new ContentValues();
             v.put(MediaStore.Video.Media.DISPLAY_NAME, name + ".mp4");
-            return c.getContentResolver().update(uri, v, null, null) > 0;
+            return c.getContentResolver().update(uri, v, null, null) > 0 ? uri : null;
         } catch (Exception e) {
-            return false;
+            return null;
         }
     }
 

@@ -172,14 +172,13 @@ public class MainActivity extends Activity {
                 android.os.Environment.DIRECTORY_MOVIES), "AlterEgo").mkdirs();
     }
 
-    /** Muestra la burbuja en cuanto haya permisos; la primera vez los va pidiendo. */
+    /**
+     * Deja lista la notificación con los controles (y la burbuja, si la activaste). El permiso de
+     * mostrar sobre otras apps ya no se pide solo: únicamente cuando tú enciendes algo que lo usa.
+     */
     private void ensureBubble() {
-        if (!prefs.getBoolean("bubble", true)) return;
-        if (!Settings.canDrawOverlays(this)) {
-            if (prefs.getBoolean("askedOverlay", false)) return;
-            prefs.edit().putBoolean("askedOverlay", true).apply();
-            askOverlay();
-        } else if (!hasMic()) {
+        if (!hasMic() && !prefs.getBoolean("askedMic", false)) {
+            prefs.edit().putBoolean("askedMic", true).apply();
             askMic();
         } else {
             overlay(null);
@@ -439,12 +438,7 @@ public class MainActivity extends Activity {
     }
 
     private void open(Uri uri) {
-        try {
-            start(new Intent(Intent.ACTION_VIEW).setDataAndType(uri, "video/mp4")
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
-        } catch (ActivityNotFoundException e) {
-            toast("No hay reproductor de video");
-        }
+        start(new Intent(this, PlayerActivity.class).setData(uri));
     }
 
     private TextView clipAction(String name, View.OnClickListener action) {
@@ -460,33 +454,11 @@ public class MainActivity extends Activity {
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Compartir"));
     }
 
-    /** Ventana al centro: "¿Seguro?" con Sí y No. */
     private void confirmDelete(Uri uri, String name) {
-        android.app.Dialog dialog = new android.app.Dialog(this);
-        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
-        LinearLayout box = column();
-        box.setBackground(card());
-        box.setPadding(dp(20), dp(18), dp(20), dp(14));
-        TextView title = text("¿Seguro que quieres eliminarlo?", 17, 0xFFFFFFFF);
-        title.setGravity(Gravity.CENTER);
-        box.addView(title);
-        TextView file = text(name, 12, GRAY);
-        file.setGravity(Gravity.CENTER);
-        file.setPadding(0, dp(6), 0, dp(12));
-        box.addView(file);
-        LinearLayout buttons = row();
-        buttons.addView(clipAction("No", v -> dialog.dismiss()), new LinearLayout.LayoutParams(0, dp(44), 1));
-        TextView yes = clipAction("Sí", v -> {
-            dialog.dismiss();
+        Confirm.delete(this, name, () -> {
             if (!Videos.delete(this, uri)) toast("Elimínalo desde tu galería");
             rebuild(false);
         });
-        yes.setTextColor(0xFFFF6B7A);
-        buttons.addView(yes, new LinearLayout.LayoutParams(0, dp(44), 1));
-        box.addView(buttons);
-        dialog.setContentView(box, new android.view.ViewGroup.LayoutParams(dp(280), -2));
-        dialog.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0));
-        dialog.show();
     }
 
     // ---------- Ajustes ----------
@@ -550,7 +522,9 @@ public class MainActivity extends Activity {
         toggle(control, "Grabar una sola app", Icon.SINGLE, "single", false);
         control.addView(text("Con una sola app, Android deja fuera del video la burbuja, el pincel y tu personaje.",
                 12, GRAY));
-        toggle(control, "Burbuja flotante", Icon.BUBBLE, "bubble", true);
+        toggle(control, "Burbuja flotante", Icon.BUBBLE, "bubble", false);
+        control.addView(text("Es opcional y pide el permiso de mostrar sobre otras apps. Sin ella, grabas y "
+                + "detienes desde la notificación. El modelo y el pincel también usan ese permiso.", 12, GRAY));
 
         buildModel();
     }
@@ -801,7 +775,8 @@ public class MainActivity extends Activity {
         LinearLayout r = title(parent, name, icon);
         Switch s = new Switch(this);
         Toggle.style(s);
-        s.setChecked(prefs.getBoolean(key, def));
+        s.setChecked(prefs.getBoolean(key, def)
+                && (!key.equals("bubble") || Settings.canDrawOverlays(this)));
         s.setOnCheckedChangeListener((v, on) -> {
             prefs.edit().putBoolean(key, on).apply();
             if (key.equals("bubble")) {
@@ -816,7 +791,7 @@ public class MainActivity extends Activity {
     }
 
     @Override public void onRequestPermissionsResult(int code, String[] p, int[] results) {
-        if (hasMic() && Settings.canDrawOverlays(this) && prefs.getBoolean("bubble", true)) overlay(null);
+        overlay(null);
     }
 
     private boolean hasMic() {

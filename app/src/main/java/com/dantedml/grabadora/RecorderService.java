@@ -391,8 +391,8 @@ public class RecorderService extends Service implements SensorEventListener {
 
     /** Ventanita que abre el video recién grabado. */
     private void popup(Uri saved) {
-        Intent view = new Intent(Intent.ACTION_VIEW).setDataAndType(saved, "video/mp4")
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        Intent view = new Intent(this, PlayerActivity.class).setData(saved)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         if (!Settings.canDrawOverlays(this)) {
             NotificationManager nm = getSystemService(NotificationManager.class);
             nm.createNotificationChannel(new NotificationChannel("done", "Grabación lista",
