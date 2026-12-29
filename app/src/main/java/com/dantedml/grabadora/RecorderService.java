@@ -28,6 +28,21 @@ public class RecorderService extends Service implements SensorEventListener {
     static final String STOP = "stop", PAUSE = "pause";
     static volatile boolean running, paused;
     static volatile int level;
+    // Reloj de la grabación, para el contador de la burbuja y de la app
+    private static volatile long clockStart, clockPaused, clockPausedAt;
+
+    /** Milisegundos grabados sin contar pausas; -1 mientras todavía no empieza. */
+    static long elapsed() {
+        if (!running || clockStart == 0) return -1;
+        long now = paused ? clockPausedAt : SystemClock.elapsedRealtime();
+        return now - clockStart - clockPaused;
+    }
+
+    static String clock(long ms) {
+        long s = Math.max(0, ms) / 1000;
+        return s >= 3600 ? String.format(Locale.US, "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
+                : String.format(Locale.US, "%d:%02d", s / 60, s % 60);
+    }
 
     private PixelNumber countdownView;
     private Runnable countdownStep;
@@ -55,8 +70,12 @@ public class RecorderService extends Service implements SensorEventListener {
     private Uri uri;
     private final MediaCodec.BufferInfo audioInfo = new MediaCodec.BufferInfo();
     private ParcelFileDescriptor file;
-    private long startedAt, lastShake;
-    private float shakeThreshold;
+    private long startedAt;
+    // Agitar: [0] giroscopio, [1] aceleración
+    private final float[] shakeThreshold = new float[2];
+    private final float[][] lastPeak = new float[2][3];
+    private final long[] peakAt = new long[2], firstPeak = new long[2];
+    private final int[] peaks = new int[2];
 
     @Override public IBinder onBind(Intent i) { return null; }
 
@@ -76,6 +95,7 @@ public class RecorderService extends Service implements SensorEventListener {
         pausedTotal = 0;
         lastVideoPts = 0;
         needKey = true;
+        clockStart = clockPaused = 0;
         notifyRecording();
         OverlayService.refresh();
         countdown(i, Config.of(this).getInt("countdown", 3));
@@ -128,15 +148,18 @@ public class RecorderService extends Service implements SensorEventListener {
             pausedTotal += now - pausedAt;
             needKey = true;
             paused = false;
+            clockPaused += SystemClock.elapsedRealtime() - clockPausedAt;
             Bundle key = new Bundle();
             key.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0);
             video.setParameters(key);
         } else {
             pausedAt = now;
             paused = true;
+            clockPausedAt = SystemClock.elapsedRealtime();
         }
         if (engine != null) engine.setPaused(paused);
         OverlayService.refresh();
+        Panel.update(this);
     }
 
     static int rms(short[] data, int n) {
@@ -146,17 +169,7 @@ public class RecorderService extends Service implements SensorEventListener {
     }
 
     private void notifyRecording() {
-        NotificationManager nm = getSystemService(NotificationManager.class);
-        nm.createNotificationChannel(new NotificationChannel("rec", "Grabación", NotificationManager.IMPORTANCE_LOW));
-        PendingIntent stop = PendingIntent.getService(this, 0,
-                new Intent(this, RecorderService.class).setAction(STOP), PendingIntent.FLAG_IMMUTABLE);
-        Notification n = new Notification.Builder(this, "rec")
-                .setSmallIcon(android.R.drawable.presence_video_online)
-                .setContentTitle("Grabando")
-                .setContentText("Toca para detener")
-                .setContentIntent(stop)
-                .build();
-        startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+        startForeground(Panel.ID, Panel.build(this), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
                 | ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
     }
 
@@ -228,17 +241,24 @@ public class RecorderService extends Service implements SensorEventListener {
         videoThread = new Thread(this::videoLoop);
         engine = new AudioEngine(micRecord, internalRecord, audio, denoiser, micGain, internalGain,
                 end -> drain(audio, audioInfo, end));
+        // La boca tarda un instante en dibujarse: se retrasa igual el audio para que coincidan
+        if (OverlayService.modelShown) engine.delay = 60_000;
         videoThread.start();
         engine.start();
 
         startedAt = SystemClock.elapsedRealtime();
+        clockStart = startedAt;
+        OverlayService.refresh();
         if (p.getBoolean("shakeOn", false)) {
             SensorManager sm = getSystemService(SensorManager.class);
-            Sensor sensor = sm.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
-            if (sensor == null) sensor = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
-            // De 12 rad/s (poco sensible) a 2 rad/s (muy sensible); 50% son 7 rad/s
-            shakeThreshold = 12 - p.getInt("shakeSens", 50) * 0.1f;
-            sm.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME);
+            // Con 50 %: 4 rad/s de giro o 10 m/s² de sacudida
+            int sens = p.getInt("shakeSens", 50);
+            shakeThreshold[0] = 6.8f - sens * .055f;
+            shakeThreshold[1] = 16 - sens * .12f;
+            for (int type : new int[]{Sensor.TYPE_GYROSCOPE, Sensor.TYPE_LINEAR_ACCELERATION}) {
+                Sensor sensor = sm.getDefaultSensor(type);
+                if (sensor != null) sm.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME);
+            }
         }
     }
 
@@ -362,8 +382,10 @@ public class RecorderService extends Service implements SensorEventListener {
         running = false;
         paused = false;
         level = 0;
-        OverlayService.refresh();
+        clockStart = 0;
         stopForeground(STOP_FOREGROUND_REMOVE);
+        OverlayService.refresh();
+        Panel.update(this);
         stopSelf();
     }
 
@@ -411,15 +433,28 @@ public class RecorderService extends Service implements SensorEventListener {
         Toast.makeText(this, s, Toast.LENGTH_LONG).show();
     }
 
+    /** Tres vaivenes seguidos en sentidos contrarios: así un giro o un golpe suelto no detienen. */
     @Override public void onSensorChanged(SensorEvent e) {
+        int k = e.sensor.getType() == Sensor.TYPE_GYROSCOPE ? 0 : 1;
         float x = e.values[0], y = e.values[1], z = e.values[2];
-        float limit = e.sensor.getType() == Sensor.TYPE_GYROSCOPE ? shakeThreshold : shakeThreshold + 18;
-        if (Math.sqrt(x * x + y * y + z * z) < limit) return;
+        if (Math.sqrt(x * x + y * y + z * z) < shakeThreshold[k]) return;
         long now = SystemClock.elapsedRealtime();
         if (now - startedAt < 2000) return;
-        // Dos sacudidas seguidas, para no detener por un golpe suelto
-        if (now - lastShake > 800) lastShake = now;
-        else if (now - lastShake > 200) finish();
+        float[] last = lastPeak[k];
+        boolean back = x * last[0] + y * last[1] + z * last[2] < 0;
+        if (peaks[k] == 0 || now - firstPeak[k] > 1200) {
+            peaks[k] = 1;
+            firstPeak[k] = now;
+        } else if (back && now - peakAt[k] > 60) {
+            peaks[k]++;
+        } else if (back) {
+            return;
+        }
+        last[0] = x;
+        last[1] = y;
+        last[2] = z;
+        peakAt[k] = now;
+        if (peaks[k] >= 3) finish();
     }
 
     @Override public void onAccuracyChanged(Sensor s, int accuracy) { }

@@ -5,7 +5,6 @@ import android.app.Activity;
 import android.app.Dialog;
 import android.content.Intent;
 import android.content.pm.PackageManager;
-import android.content.res.ColorStateList;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.media.projection.MediaProjectionConfig;
@@ -100,8 +99,7 @@ public class CaptureActivity extends Activity {
         s.setTextColor(0xFFFFFFFF);
         s.setChecked(on);
         s.setPadding(0, dp(10), 0, dp(10));
-        s.setThumbTintList(new ColorStateList(new int[][]{{android.R.attr.state_checked}, {}},
-                new int[]{Icon.ELECTRIC, 0xFFB8C7D9}));
+        Toggle.style(s);
         box.addView(s, new LinearLayout.LayoutParams(-1, -2));
         return s;
     }

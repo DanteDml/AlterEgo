@@ -25,9 +25,11 @@ public class MainActivity extends Activity {
 
     private SharedPreferences prefs;
     private LinearLayout content;
+    // Las dos pestañas se quedan armadas; cambiar de una a otra solo las desliza
+    private final LinearLayout[] pages = new LinearLayout[2];
+    private final SwipeScroll[] scrolls = new SwipeScroll[2];
     private Button collectionTab, settingsTab;
     private boolean showingSettings;
-    private ScrollView scroll;
     private final android.util.LruCache<String, Bitmap> thumbs = new android.util.LruCache<>(60);
     private final Mic mic = new Mic();
     private final java.util.Map<String, Long> durations = new java.util.concurrent.ConcurrentHashMap<>();
@@ -35,8 +37,11 @@ public class MainActivity extends Activity {
     private final android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
     private ProgressBar meter;
     private TextView meterText;
-    private boolean visible, showingDamaged, recovering, splashPending, ownTrip;
+    private boolean visible, showingDamaged, recovering, splashPending, ownTrip, wasRecording;
     private View record;
+    private RecordButton button;
+    private TextView recordLabel;
+    private static final long AWAY = 10 * 60_000;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -56,22 +61,30 @@ public class MainActivity extends Activity {
         tabs.addView(settingsTab, new LinearLayout.LayoutParams(0, dp(48), 1));
         root.addView(tabs);
 
-        content = column();
-        content.setPadding(dp(14), dp(10), dp(14), dp(24));
-        scroll = new SwipeScroll(this, direction -> {
-            if ((direction > 0) != showingSettings) show(direction > 0);
-        });
-        scroll.addView(content);
         // El botón flota sobre la colección, a la derecha y por encima del borde
         android.widget.FrameLayout body = new android.widget.FrameLayout(this);
-        body.addView(scroll, new android.widget.FrameLayout.LayoutParams(-1, -1));
+        for (int i = 0; i < 2; i++) {
+            pages[i] = column();
+            pages[i].setPadding(dp(14), dp(10), dp(14), dp(i == 1 ? 24 : 200));
+            scrolls[i] = new SwipeScroll(this, direction -> {
+                if ((direction > 0) != showingSettings) show(direction > 0);
+            });
+            scrolls[i].addView(pages[i]);
+            body.addView(scrolls[i], new android.widget.FrameLayout.LayoutParams(-1, -1));
+        }
         root.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout recordBox = column();
         recordBox.setGravity(Gravity.CENTER_HORIZONTAL);
-        RecordButton button = new RecordButton(this);
-        button.setOnClickListener(v -> start(new Intent(this, CaptureActivity.class)));
+        button = new RecordButton(this);
+        button.setOnClickListener(v -> {
+            if (RecorderService.running) {
+                startService(new Intent(this, RecorderService.class).setAction(RecorderService.STOP));
+            } else {
+                start(new Intent(this, CaptureActivity.class));
+            }
+        });
         recordBox.addView(button, dp(68), dp(68));
-        TextView label = text("Grabar", 13, 0xFFFFFFFF);
+        TextView label = recordLabel = text("Grabar", 13, 0xFFFFFFFF);
         label.setGravity(Gravity.CENTER);
         label.setPadding(dp(12), dp(3), dp(12), dp(3));
         GradientDrawable pill = new GradientDrawable();
@@ -97,14 +110,15 @@ public class MainActivity extends Activity {
 
     @Override protected void onStart() {
         super.onStart();
-        if (splashPending) Splash.show(this);
+        // La animación solo sale tras un buen rato sin entrar, no cada vez
+        if (splashPending && System.currentTimeMillis() - prefs.getLong("seen", 0) >= AWAY) Splash.show(this);
         splashPending = false;
     }
 
     @Override protected void onStop() {
-        // Volver de una pantalla que abrió la propia app no repite la animación
         splashPending = !ownTrip && !isChangingConfigurations();
         ownTrip = false;
+        prefs.edit().putLong("seen", System.currentTimeMillis()).apply();
         super.onStop();
     }
 
@@ -118,15 +132,44 @@ public class MainActivity extends Activity {
         super.onResume();
         visible = true;
         ensureBubble();
+        makeFolder();
+        wasRecording = RecorderService.running;
+        rebuild(false);
+        rebuild(true);
         show(showingSettings);
         handler.post(meterTick);
+        handler.post(recordTick);
     }
 
     @Override protected void onPause() {
         visible = false;
         handler.removeCallbacks(meterTick);
+        handler.removeCallbacks(recordTick);
         mic.stop();
         super.onPause();
+    }
+
+    /** El botón pasa a "Detener" con el tiempo mientras se graba. */
+    private final Runnable recordTick = new Runnable() {
+        @Override public void run() {
+            if (!visible) return;
+            boolean rec = RecorderService.running;
+            button.setStop(rec);
+            long ms = RecorderService.elapsed();
+            recordLabel.setText(!rec ? "Grabar" : ms < 0 ? "Detener" : "Detener · " + RecorderService.clock(ms));
+            if (rec != wasRecording) {
+                wasRecording = rec;
+                rebuild(false);
+            }
+            handler.postDelayed(this, 300);
+        }
+    };
+
+    /** Crea Movies/AlterEgo desde el principio, si no se eligió otra carpeta. */
+    private void makeFolder() {
+        if (prefs.getString("folder", null) != null) return;
+        new java.io.File(android.os.Environment.getExternalStoragePublicDirectory(
+                android.os.Environment.DIRECTORY_MOVIES), "AlterEgo").mkdirs();
     }
 
     /** Muestra la burbuja en cuanto haya permisos; la primera vez los va pidiendo. */
@@ -178,23 +221,35 @@ public class MainActivity extends Activity {
     };
 
     private void show(boolean settings) {
-        int y = settings == showingSettings ? scroll.getScrollY() : 0;
         boolean changed = settings != showingSettings;
         showingSettings = settings;
         collectionTab.setTextColor(settings ? GRAY : Icon.CYAN);
         settingsTab.setTextColor(settings ? Icon.CYAN : GRAY);
-        content.removeAllViews();
         record.setVisibility(settings ? View.GONE : View.VISIBLE);
-        content.setPadding(dp(14), dp(10), dp(14), dp(settings ? 24 : 200));
-        if (settings) buildSettings(); else buildCollection();
-        scroll.post(() -> scroll.scrollTo(0, y));
-        if (changed) {
-            // La pestaña nueva entra deslizándose desde su lado
-            int width = getResources().getDisplayMetrics().widthPixels;
-            content.setTranslationX(settings ? width : -width);
-            content.animate().translationX(0).setDuration(260)
-                    .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+        int width = getResources().getDisplayMetrics().widthPixels;
+        for (int i = 0; i < 2; i++) {
+            float to = i == (settings ? 1 : 0) ? 0 : i == 1 ? width : -width;
+            scrolls[i].animate().cancel();
+            if (changed) {
+                scrolls[i].setVisibility(View.VISIBLE);
+                final int page = i;
+                scrolls[i].animate().translationX(to).setDuration(240).withLayer()
+                        .setInterpolator(new android.view.animation.DecelerateInterpolator())
+                        .withEndAction(() -> {
+                            if (page != (showingSettings ? 1 : 0)) scrolls[page].setVisibility(View.INVISIBLE);
+                        }).start();
+            } else {
+                scrolls[i].setTranslationX(to);
+                scrolls[i].setVisibility(to == 0 ? View.VISIBLE : View.INVISIBLE);
+            }
         }
+    }
+
+    /** Vuelve a armar el contenido de una pestaña conservando su posición. */
+    private void rebuild(boolean settings) {
+        content = pages[settings ? 1 : 0];
+        content.removeAllViews();
+        if (settings) buildSettings(); else buildCollection();
     }
 
     private Button tab(String name, boolean settings) {
@@ -251,7 +306,7 @@ public class MainActivity extends Activity {
         t.setBackground(g);
         t.setOnClickListener(v -> {
             showingDamaged = damaged;
-            show(false);
+            rebuild(false);
         });
         return t;
     }
@@ -276,14 +331,14 @@ public class MainActivity extends Activity {
             recover.setEnabled(!recovering);
             recover.setOnClickListener(v -> {
                 recovering = true;
-                show(false);
+                rebuild(false);
                 new Thread(() -> {
                     boolean ok = Journal.recover(getApplicationContext(), file);
                     handler.post(() -> {
                         recovering = false;
                         toast(ok ? "Video recuperado" : "No se pudo recuperar. Revisa que haya espacio libre.");
                         if (ok) showingDamaged = false;
-                        if (!showingSettings) show(false);
+                        rebuild(false);
                     });
                 }).start();
             });
@@ -294,7 +349,7 @@ public class MainActivity extends Activity {
                     .setMessage("¿Eliminar esta grabación interrumpida?")
                     .setPositiveButton("Eliminar", (d, w) -> {
                         Journal.discard(this, file);
-                        show(false);
+                        rebuild(false);
                     })
                     .setNegativeButton("Cancelar", null).show());
             buttons.addView(recover, new LinearLayout.LayoutParams(0, -2, 1));
@@ -341,12 +396,25 @@ public class MainActivity extends Activity {
             Long known = durations.get(video.uri.toString());
             describe.accept(known != null ? known : video.duration);
             loadCover(video.uri, thumb, video.duration < 0 ? describe : null);
-            item.setOnClickListener(v -> open(video.uri));
-            item.setOnLongClickListener(v -> {
-                options(video.uri, video.name);
+            item.setBackground(null);
+            item.setPadding(0, 0, 0, 0);
+            LinearLayout clip = column();
+            clip.setBackground(card());
+            clip.setPadding(dp(10), dp(10), dp(10), dp(6));
+            clip.addView(item);
+            LinearLayout actions = row();
+            actions.addView(clipAction("▶ Ver", v -> open(video.uri)), new LinearLayout.LayoutParams(0, dp(40), 1));
+            actions.addView(clipAction("✎ Renombrar", v -> start(new Intent(this, RenameActivity.class)
+                    .setData(video.uri))), new LinearLayout.LayoutParams(0, dp(40), 1));
+            actions.addView(clipAction("🗑 Eliminar", v -> confirmDelete(video.uri, video.name)),
+                    new LinearLayout.LayoutParams(0, dp(40), 1));
+            clip.addView(actions);
+            clip.setOnClickListener(v -> open(video.uri));
+            clip.setOnLongClickListener(v -> {
+                share(video.uri);
                 return true;
             });
-            addCard(content, item);
+            addCard(content, clip);
         }
     }
 
@@ -379,23 +447,46 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void options(Uri uri, String name) {
-        new AlertDialog.Builder(this).setTitle(name).setItems(new String[]{"Compartir", "Cambiar nombre", "Eliminar"}, (d, which) -> {
-            if (which == 0) {
-                start(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("video/mp4")
-                        .putExtra(Intent.EXTRA_STREAM, uri)
-                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Compartir"));
-            } else if (which == 1) {
-                start(new Intent(this, RenameActivity.class).setData(uri));
-            } else {
-                new AlertDialog.Builder(this).setMessage("¿Eliminar " + name + "?")
-                        .setPositiveButton("Eliminar", (a, b) -> {
-                            if (!Videos.delete(this, uri)) toast("Elimínalo desde tu galería");
-                            show(false);
-                        })
-                        .setNegativeButton("Cancelar", null).show();
-            }
-        }).show();
+    private TextView clipAction(String name, View.OnClickListener action) {
+        TextView t = text(name, 14, Icon.CYAN);
+        t.setGravity(Gravity.CENTER);
+        t.setOnClickListener(action);
+        return t;
+    }
+
+    private void share(Uri uri) {
+        start(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("video/mp4")
+                .putExtra(Intent.EXTRA_STREAM, uri)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Compartir"));
+    }
+
+    /** Ventana al centro: "¿Seguro?" con Sí y No. */
+    private void confirmDelete(Uri uri, String name) {
+        android.app.Dialog dialog = new android.app.Dialog(this);
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+        LinearLayout box = column();
+        box.setBackground(card());
+        box.setPadding(dp(20), dp(18), dp(20), dp(14));
+        TextView title = text("¿Seguro que quieres eliminarlo?", 17, 0xFFFFFFFF);
+        title.setGravity(Gravity.CENTER);
+        box.addView(title);
+        TextView file = text(name, 12, GRAY);
+        file.setGravity(Gravity.CENTER);
+        file.setPadding(0, dp(6), 0, dp(12));
+        box.addView(file);
+        LinearLayout buttons = row();
+        buttons.addView(clipAction("No", v -> dialog.dismiss()), new LinearLayout.LayoutParams(0, dp(44), 1));
+        TextView yes = clipAction("Sí", v -> {
+            dialog.dismiss();
+            if (!Videos.delete(this, uri)) toast("Elimínalo desde tu galería");
+            rebuild(false);
+        });
+        yes.setTextColor(0xFFFF6B7A);
+        buttons.addView(yes, new LinearLayout.LayoutParams(0, dp(44), 1));
+        box.addView(buttons);
+        dialog.setContentView(box, new android.view.ViewGroup.LayoutParams(dp(280), -2));
+        dialog.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0));
+        dialog.show();
     }
 
     // ---------- Ajustes ----------
@@ -479,7 +570,11 @@ public class MainActivity extends Activity {
         });
         Button stop = new Button(this);
         stop.setText("Detener modelo");
-        stop.setOnClickListener(v -> overlay(OverlayService.MODEL_OFF));
+        stop.setOnClickListener(v -> {
+            overlay(OverlayService.MODEL_OFF);
+            // El bloqueo se quita junto con el modelo: se actualiza su interruptor
+            handler.postDelayed(() -> rebuild(true), 200);
+        });
         buttons.addView(start, new LinearLayout.LayoutParams(0, -2, 1));
         buttons.addView(stop, new LinearLayout.LayoutParams(0, -2, 1));
         box.addView(buttons);
@@ -521,7 +616,7 @@ public class MainActivity extends Activity {
         restore.setText("Restaurar imágenes originales");
         restore.setOnClickListener(v -> {
             Model.restore(this);
-            show(true);
+            rebuild(true);
         });
         box.addView(restore);
     }
@@ -637,7 +732,8 @@ public class MainActivity extends Activity {
         normal.setText("Predeterminada");
         normal.setOnClickListener(v -> {
             prefs.edit().remove("folder").apply();
-            show(true);
+            makeFolder();
+            rebuild(true);
         });
         buttons.addView(choose, new LinearLayout.LayoutParams(0, -2, 1));
         buttons.addView(normal, new LinearLayout.LayoutParams(0, -2, 1));
@@ -704,6 +800,7 @@ public class MainActivity extends Activity {
     private void toggle(LinearLayout parent, String name, int icon, String key, boolean def) {
         LinearLayout r = title(parent, name, icon);
         Switch s = new Switch(this);
+        Toggle.style(s);
         s.setChecked(prefs.getBoolean(key, def));
         s.setOnCheckedChangeListener((v, on) -> {
             prefs.edit().putBoolean(key, on).apply();

@@ -30,6 +30,8 @@ class AudioEngine {
     private volatile long pausedTotal, pausedAt;
     private volatile boolean paused;
     private float limit = 1;
+    /** Microsegundos que se atrasa el audio respecto al video. */
+    long delay;
 
     AudioEngine(AudioRecord mic, AudioRecord game, MediaCodec codec, Denoiser filter,
                 float micGain, float gameGain, Output output) {
@@ -83,10 +85,14 @@ class AudioEngine {
         float[] sum = new float[FRAME * 2];
         long base = 0, total = 0, blocks = 0;
         boolean stalled = false;
+        float heard = 0;
         try {
             while (!stopping) {
                 short[] voice = micQueue.poll(100, TimeUnit.MILLISECONDS);
                 if (voice == null) continue;
+                // La voz se analiza antes de esperar al juego, para que el modelo responda antes
+                filter.apply(voice, heard, false);
+                RecorderService.level = filter.speech ? filter.level : 0;
                 short[] internal = null;
                 if (game != null) {
                     // Si se acumuló de más, se descarta lo viejo para que no se desfase
@@ -96,14 +102,12 @@ class AudioEngine {
                     stalled = internal == null;
                 }
                 if (internal == null) internal = silence;
-                float heard = 0;
+                heard = 0;
                 if (internal != silence) {
                     double squares = 0;
                     for (short s : internal) squares += s * s;
                     heard = (float) Math.sqrt(squares / internal.length);
                 }
-                filter.apply(voice, heard, false);
-                RecorderService.level = filter.speech ? filter.level : 0;
 
                 // El juego se retrasa lo mismo que el filtro retrasa al micrófono
                 int slot = (int) (blocks++ % Denoiser.DELAY);
@@ -112,9 +116,9 @@ class AudioEngine {
                 if (paused) continue;
 
                 long now = System.nanoTime() / 1000;
-                if (base == 0) base = now - (FRAME * (1 + Denoiser.DELAY) * 1_000_000L / RATE);
+                if (base == 0) base = now - (FRAME * (1 + Denoiser.DELAY) * 1_000_000L / RATE) + delay;
                 // Si aun así se perdieron muestras, se rellena el hueco y el audio no se adelanta
-                long behind = (now - base - pausedTotal) * RATE / 1_000_000 - total;
+                long behind = (now + delay - base - pausedTotal) * RATE / 1_000_000 - total;
                 if (behind > RATE / 4 && micQueue.isEmpty()) {
                     for (long missing = behind - FRAME * 4; missing >= FRAME; missing -= FRAME) {
                         encode(silence, base + total * 1_000_000 / RATE);

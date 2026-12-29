@@ -1,7 +1,0 @@
-<resources>
-    <!-- El icono de la app solo saca la burbuja: sin animación de apertura -->
-    <style name="Invisible" parent="@android:style/Theme.Translucent.NoTitleBar">
-        <item name="android:windowAnimationStyle">@null</item>
-        <item name="android:windowDisablePreview">true</item>
-    </style>
-</resources>

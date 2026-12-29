@@ -9,7 +9,7 @@ class Icon extends View {
     static final int MIC = 0, VIDEO = 1, HD = 2, FPS = 3, HQ = 4, ROTATE = 5, TIMER = 6, SHAKE = 7,
             HIDE = 8, POPUP = 9, SINGLE = 10, BUBBLE = 11, RECORD = 12, PAUSE = 13, STOP = 14,
             HOME = 15, BRUSH = 16, USER = 17, PLAY = 18, GEAR = 19, FACE = 20, LOCK = 21,
-            STAR = 22, SAD = 23, ANGRY = 24, LAUGH = 25, SURPRISE = 26, THINK = 27, NO_USER = 28;
+            STAR = 22, SAD = 23, ANGRY = 24, LAUGH = 25, SURPRISE = 26, THINK = 27, NO_USER = 28, EXIT = 29;
     static final int CYAN = 0xFF5FE1FF;
     /** Azul de la burbuja y sus opciones, y el mismo al 80 %. */
     static final int ELECTRIC = 0xFF0A6CFF, FILL = 0xCC0A6CFF, RIM = 0xFF8FD6FF;
@@ -176,6 +176,11 @@ class Icon extends View {
                 c.drawCircle(12, 9, 3.2f, p);
                 c.drawArc(6.5f, 13.5f, 17.5f, 24, 200, 140, false, p);
                 line(c, 4.3f, 4.3f, 19.7f, 19.7f);
+                break;
+            case EXIT:
+                p.setStrokeWidth(3.2f);
+                line(c, 5, 5, 19, 19);
+                line(c, 19, 5, 5, 19);
                 break;
             case PLAY:
                 play(c, 7, 4, 13, 16);

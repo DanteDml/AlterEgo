@@ -12,6 +12,16 @@ class RecordButton extends View {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final ValueAnimator pulse = ValueAnimator.ofFloat(0, 1);
 
+    private boolean stop;
+
+    /** Mientras se graba muestra un cuadrado de "detener". */
+    void setStop(boolean value) {
+        if (stop == value) return;
+        stop = value;
+        setContentDescription(value ? "Detener" : "Grabar");
+        invalidate();
+    }
+
     RecordButton(Context c) {
         super(c);
         setClickable(true);
@@ -64,6 +74,10 @@ class RecordButton extends View {
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(Color.WHITE);
         float u = r / 12f;
+        if (stop) {
+            canvas.drawRoundRect(c - 4.5f * u, c - 4.5f * u, c + 4.5f * u, c + 4.5f * u, u, u, paint);
+            return;
+        }
         canvas.drawRoundRect(c - 6.5f * u, c - 4 * u, c + 2.5f * u, c + 4 * u, 1.5f * u, 1.5f * u, paint);
         Path lens = new Path();
         lens.moveTo(c + 3.3f * u, c - 1.3f * u);

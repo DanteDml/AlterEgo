@@ -14,7 +14,7 @@ import android.widget.FrameLayout;
  * se pinta como con aerosol. Mientras tanto la app carga detrás. Un toque la salta.
  */
 class Splash extends View {
-    private static final long LENGTH = 1700;
+    private static final long LENGTH = 5500;
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Bitmap back, camera, a, e, name;
@@ -41,7 +41,7 @@ class Splash extends View {
         time.addUpdateListener(v -> {
             float t = (float) v.getAnimatedValue();
             // Al final todo se desvanece y deja ver la app
-            setAlpha(t < LENGTH - 220 ? 1 : (LENGTH - t) / 220);
+            setAlpha(t < LENGTH - 350 ? 1 : (LENGTH - t) / 350);
             invalidate();
             if (t >= LENGTH) end();
         });
@@ -92,6 +92,10 @@ class Splash extends View {
         canvas.drawColor(Color.BLACK);
         float w = getWidth(), h = getHeight(), size = Math.min(w, h * .66f);
         float top = h * .46f - size * .6f;
+        // Ya armado, el logo "respira" despacio hasta que la animación termina
+        float idle = part(1200, 1700), breath = 1 + .025f * idle
+                * (float) Math.sin(((float) time.getAnimatedValue() - 1200) / 1800 * 2 * Math.PI);
+        canvas.scale(breath, breath, w / 2, h * .46f);
         RectF art = new RectF((w - size) / 2, top, (w + size) / 2, top + size);
 
         float burst = part(170, 520), cam = part(0, 330);

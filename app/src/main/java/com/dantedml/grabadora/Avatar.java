@@ -53,14 +53,15 @@ class Avatar extends ImageView {
             // El filtro ya separa la voz de toques y ruidos: se abre la boca de inmediato
             if (Mic.db(level.get(), p) > threshold) {
                 if (now >= talkingUntil) jumpStart = now;
-                talkingUntil = now + 150 + p.getInt("smooth", 50) * 8;
+                talkingUntil = now + 70 + p.getInt("smooth", 50) * 3;
             }
             boolean talking = now < talkingUntil;
             if (talking != talkingNow) {
                 talkingNow = talking;
                 if (onTalkChange != null) onTalkChange.run();
             }
-            boolean mouth = talking && (now / 140) % 2 == 0;
+            // El compás empieza cuando empiezas a hablar: la boca se abre sin esperar
+            boolean mouth = talking && ((now - jumpStart) / 130) % 2 == 0;
             if (now > nextBlink + 160) nextBlink = now + 2500 + (long) (Math.random() * 3000);
             boolean blink = now >= nextBlink;
             int image;
