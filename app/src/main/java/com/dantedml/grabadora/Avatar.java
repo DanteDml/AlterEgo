@@ -14,9 +14,9 @@ class Avatar extends ImageView {
     Runnable onTalkChange;
     boolean talkingNow;
 
-    static final String[] NAMES = {"Normal", "Reír", "Triste", "Enojo", "Sorpresa", "Pensar"};
+    static final String[] NAMES = {"Normal", "Reír", "Triste", "Enojo", "Sorpresa", "Pensar", "Susto"};
     // Posición de cada expresión en Model.KEYS
-    private static final int[] EXPRESSIONS = {0, 4, 5, 6, 7, 8};
+    private static final int[] EXPRESSIONS = {0, 4, 5, 6, 7, 8, 9};
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Level level;

@@ -9,7 +9,8 @@ class Icon extends View {
     static final int MIC = 0, VIDEO = 1, HD = 2, FPS = 3, HQ = 4, ROTATE = 5, TIMER = 6, SHAKE = 7,
             HIDE = 8, POPUP = 9, SINGLE = 10, BUBBLE = 11, RECORD = 12, PAUSE = 13, STOP = 14,
             HOME = 15, BRUSH = 16, USER = 17, PLAY = 18, GEAR = 19, FACE = 20, LOCK = 21,
-            STAR = 22, SAD = 23, ANGRY = 24, LAUGH = 25, SURPRISE = 26, THINK = 27, NO_USER = 28, EXIT = 29;
+            STAR = 22, SAD = 23, ANGRY = 24, LAUGH = 25, SURPRISE = 26, THINK = 27, NO_USER = 28, EXIT = 29,
+            UNDO = 30, ERASER = 31, SCARED = 32, EXIT_MARK = 33;
     static final int CYAN = 0xFF5FE1FF;
     /** Azul de la burbuja y sus opciones, y el mismo al 80 %. */
     static final int ELECTRIC = 0xFF0A6CFF, FILL = 0xCC0A6CFF, RIM = 0xFF8FD6FF;
@@ -30,7 +31,7 @@ class Icon extends View {
 
     @Override protected void onDraw(Canvas c) {
         float size = Math.min(getWidth(), getHeight());
-        if (type >= STAR && type <= THINK) {
+        if ((type >= STAR && type <= THINK) || type == SCARED) {
             face(c, size);
             return;
         }
@@ -44,6 +45,24 @@ class Icon extends View {
             c.drawCircle(size / 2, size / 2, size * .47f, p);
             c.translate(size * .22f, size * .22f);
             size *= .56f;
+        }
+        int picture = picture(type);
+        if (picture != 0) {
+            android.graphics.drawable.Drawable d = getContext().getDrawable(picture);
+            d.setTint(ring ? 0xFFFFFFFF : CYAN);
+            d.setBounds(0, 0, Math.round(size), Math.round(size));
+            d.draw(c);
+            if (type == NO_USER) {
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeCap(Paint.Cap.ROUND);
+                p.setStrokeWidth(size * .11f);
+                p.setColor(ring ? ELECTRIC : 0xFF07121C);
+                c.drawLine(size * .14f, size * .1f, size * .9f, size * .86f, p);
+                p.setStrokeWidth(size * .07f);
+                p.setColor(ring ? 0xFFFFFFFF : CYAN);
+                c.drawLine(size * .12f, size * .12f, size * .88f, size * .88f, p);
+            }
+            return;
         }
         c.scale(size / 24, size / 24);
         p.setColor(ring ? 0xFFFFFFFF : CYAN);
@@ -177,7 +196,7 @@ class Icon extends View {
                 c.drawArc(6.5f, 13.5f, 17.5f, 24, 200, 140, false, p);
                 line(c, 4.3f, 4.3f, 19.7f, 19.7f);
                 break;
-            case EXIT:
+            case EXIT_MARK:
                 p.setStrokeWidth(3.2f);
                 line(c, 5, 5, 19, 19);
                 line(c, 19, 5, 5, 19);
@@ -185,6 +204,27 @@ class Icon extends View {
             case PLAY:
                 play(c, 7, 4, 13, 16);
                 break;
+        }
+    }
+
+    /** Los iconos con forma propia están dibujados como vectores en res/drawable. */
+    private static int picture(int type) {
+        switch (type) {
+            case HOME: return R.drawable.ic_home;
+            case BRUSH: return R.drawable.ic_brush;
+            case GEAR: return R.drawable.ic_gear;
+            case USER:
+            case NO_USER: return R.drawable.ic_person;
+            case FACE: return R.drawable.ic_face;
+            case LOCK: return R.drawable.ic_lock;
+            case PLAY: return R.drawable.ic_play;
+            case PAUSE: return R.drawable.ic_pause;
+            case STOP: return R.drawable.ic_stop;
+            case EXIT: return R.drawable.ic_power;
+            case BUBBLE: return R.drawable.ic_camera;
+            case UNDO: return R.drawable.ic_undo;
+            case ERASER: return R.drawable.ic_eraser;
+            default: return 0;
         }
     }
 
@@ -247,6 +287,18 @@ class Icon extends View {
                 dot(c, 8.3f, 9.8f, .8f);
                 dot(c, 15.7f, 9.8f, .8f);
                 c.drawOval(10, 14.5f, 14, 19.5f, p);
+                break;
+            case SCARED:
+                c.drawCircle(8.2f, 10, 2.7f, p);
+                c.drawCircle(15.8f, 10, 2.7f, p);
+                dot(c, 8.2f, 10, .7f);
+                dot(c, 15.8f, 10, .7f);
+                Path mouth = new Path();
+                mouth.moveTo(7.5f, 17);
+                for (int i = 1; i <= 6; i++) mouth.lineTo(7.5f + i * 1.5f, i % 2 == 0 ? 17 : 15.6f);
+                c.drawPath(mouth, p);
+                p.setStrokeWidth(1);
+                for (int i = 0; i < 3; i++) line(c, 10.5f + i * 1.5f, 3.2f, 10.5f + i * 1.5f, 6);
                 break;
             case THINK:
                 line(c, 5.8f, 9.5f, 10.2f, 9.5f);

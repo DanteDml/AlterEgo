@@ -39,7 +39,7 @@ public class OverlayService extends Service {
     private FrameLayout brush;
     private boolean docked;
     private Avatar avatar;
-    private FrameLayout lockButton;
+    private View hitbox;
     private DisplayManager displays;
     // Posición del modelo en pantalla (esquina superior izquierda) y su tamaño actual
     private int modelLeft, modelTop;
@@ -489,13 +489,14 @@ public class OverlayService extends Service {
         if (avatar == null) return;
         // Iconos en el orden de Avatar.NAMES: reír, triste, enojo, sorpresa, pensar
         ArrayList<Item> items = new ArrayList<>();
-        for (int i : new int[]{2, 3, 1, 4, 5}) items.add(emotion(i));
+        for (int i : new int[]{2, 3, 1, 4, 5, 6}) items.add(emotion(i));
         overHead(items);
     }
 
     /** Elegir otra vez la emoción activa regresa a la cara normal. */
     private Item emotion(int index) {
-        int[] icons = {Icon.STAR, Icon.LAUGH, Icon.SAD, Icon.ANGRY, Icon.SURPRISE, Icon.THINK};
+        int[] icons = {Icon.STAR, Icon.LAUGH, Icon.SAD, Icon.ANGRY, Icon.SURPRISE, Icon.THINK,
+                Icon.SCARED};
         return new Item(new Icon(this, icons[index]), null, () -> {
             if (avatar != null) avatar.express(index);
         });
@@ -634,20 +635,14 @@ public class OverlayService extends Service {
         BrushView draw = new BrushView(this);
         layer.addView(draw, new FrameLayout.LayoutParams(-1, -1));
         ArrayList<View> tools = new ArrayList<>();
-        for (int color : new int[]{0xFFFF2A3C, 0xFF1E8BFF, 0xFFFFE23D, 0xFFFFFFFF}) {
+        for (int color : new int[]{0xFFFF2A3C, 0xFF21D060, 0xFF1E8BFF, 0xFFFFFFFF, 0xFF000000}) {
             TextView dot = round("", color);
             dot.setOnClickListener(v -> draw.color = color);
             tools.add(dot);
         }
-        TextView undo = round("↶", 0xF00B2233);
-        undo.setOnClickListener(v -> draw.undo());
-        tools.add(undo);
-        TextView clear = round("⌫", 0xF00B2233);
-        clear.setOnClickListener(v -> draw.clear());
-        tools.add(clear);
-        TextView close = round("✕", 0xF00B2233);
-        close.setOnClickListener(v -> toggleBrush());
-        tools.add(close);
+        tools.add(tool(Icon.UNDO, v -> draw.undo()));
+        tools.add(tool(Icon.ERASER, v -> draw.clear()));
+        tools.add(tool(Icon.EXIT_MARK, v -> toggleBrush()));
         layer.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
             private int width, height;
             @Override public void onLayoutChange(View v, int l, int t, int r, int b,
@@ -713,6 +708,13 @@ public class OverlayService extends Service {
         }
     }
 
+    private Icon tool(int icon, View.OnClickListener action) {
+        Icon i = new Icon(this, icon);
+        i.ring = true;
+        i.setOnClickListener(action);
+        return i;
+    }
+
     private TextView round(String text, int color) {
         TextView t = new TextView(this);
         t.setText(text);
@@ -747,8 +749,7 @@ public class OverlayService extends Service {
     }
 
     private void removeAvatar() {
-        remove(lockButton);
-        lockButton = null;
+        showHitbox(false);
         if (avatar == null) return;
         remove(avatar);
         avatar = null;
@@ -816,46 +817,40 @@ public class OverlayService extends Service {
         else avatarParams.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
         // getParent y no isAttachedToWindow: recién añadido todavía no está "adjunto" y el cambio se perdía
         if (avatar.getParent() != null) wm.updateViewLayout(avatar, avatarParams);
-        showLockButton(locked);
+        showHitbox(locked);
     }
 
-    /** Candado pequeño junto a la cabeza: lo único del modelo bloqueado que recibe toques. */
-    private void showLockButton(boolean locked) {
-        if (!locked) {
-            remove(lockButton);
-            lockButton = null;
+    /**
+     * Bloqueado, lo único que recibe toques es una zona invisible en el centro de la cabeza, y hay
+     * que dejarla presionada para que no se abra jugando.
+     */
+    private void showHitbox(boolean locked) {
+        if (!locked || avatar == null) {
+            remove(hitbox);
+            hitbox = null;
             return;
         }
-        boolean add = lockButton == null;
+        boolean add = hitbox == null;
         if (add) {
-            // La zona que se toca es más grande que el dibujo
-            lockButton = new FrameLayout(this);
-            Icon icon = new Icon(this, Icon.LOCK);
-            icon.ring = true;
-            icon.setAlpha(LOCK_FAINT);
-            lockButton.addView(icon, new FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER));
-            lockGestures(lockButton, icon);
+            hitbox = new View(this);
+            holdToOpen(hitbox);
         }
-        int size = dp(48);
-        WindowManager.LayoutParams lp = params(size, size, 0);
-        boolean right = (avatarParams.gravity & Gravity.HORIZONTAL_GRAVITY_MASK) == Gravity.RIGHT;
-        lp.x = right ? modelLeft : modelLeft + avatarParams.width - size;
-        lp.x = Math.max(0, Math.min(screenWidth() - size, lp.x));
-        // Debajo de la barra de estado, donde sí recibe toques
-        lp.y = Math.max(dp(36), Math.min(screenHeight() - size, modelTop));
-        // La ventana va opaca y solo el dibujo es tenue: una ventana casi transparente puede no recibir toques
-        if (add) wm.addView(lockButton, lp);
-        else wm.updateViewLayout(lockButton, lp);
+        int w = Math.max(dp(48), Math.min(dp(110), Math.round(avatarParams.width * .36f)));
+        int h = Math.max(dp(48), Math.min(dp(100), Math.round(avatarParams.height * .24f)));
+        WindowManager.LayoutParams lp = params(w, h, 0);
+        // La cara queda un poco a la derecha del centro y a media altura de la imagen
+        lp.x = modelLeft + Math.round(avatarParams.width * .52f) - w / 2;
+        lp.y = modelTop + Math.round(avatarParams.height * .48f) - h / 2;
+        if (add) wm.addView(hitbox, lp);
+        else wm.updateViewLayout(hitbox, lp);
     }
 
-    private static final float LOCK_FAINT = .28f;
+    private static final long HOLD = 1500;
 
-    /** Se abre al mantenerlo presionado (o con un toque). Se ilumina para saber que sí te sintió. */
-    private void lockGestures(View button, View icon) {
-        button.setOnTouchListener(new View.OnTouchListener() {
-            private boolean opened;
-            private final Runnable hold = () -> {
-                opened = true;
+    private void holdToOpen(View zone) {
+        zone.setOnTouchListener(new View.OnTouchListener() {
+            private float x, y;
+            private final Runnable open = () -> {
                 vibrate();
                 showModelMenu();
             };
@@ -863,13 +858,13 @@ public class OverlayService extends Service {
             @Override public boolean onTouch(View v, MotionEvent e) {
                 int action = e.getActionMasked();
                 if (action == MotionEvent.ACTION_DOWN) {
-                    opened = false;
-                    icon.setAlpha(1);
-                    main.postDelayed(hold, 350);
-                } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                    main.removeCallbacks(hold);
-                    icon.setAlpha(LOCK_FAINT);
-                    if (action == MotionEvent.ACTION_UP && !opened) showModelMenu();
+                    x = e.getRawX();
+                    y = e.getRawY();
+                    main.postDelayed(open, HOLD);
+                } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL
+                        || Math.hypot(e.getRawX() - x, e.getRawY() - y) > dp(24)) {
+                    // Deslizar o soltar antes de tiempo no hace nada
+                    main.removeCallbacks(open);
                 }
                 return true;
             }

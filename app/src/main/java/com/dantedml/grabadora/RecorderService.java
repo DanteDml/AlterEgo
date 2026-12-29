@@ -25,8 +25,8 @@ import java.util.Date;
 import java.util.Locale;
 
 public class RecorderService extends Service implements SensorEventListener {
-    static final String STOP = "stop", PAUSE = "pause";
-    static volatile boolean running, paused;
+    static final String STOP = "stop", PAUSE = "pause", START_NOW = "startNow";
+    static volatile boolean running, paused, counting;
     static volatile int level;
     // Reloj de la grabación, para el contador de la burbuja y de la app
     private static volatile long clockStart, clockPaused, clockPausedAt;
@@ -46,6 +46,9 @@ public class RecorderService extends Service implements SensorEventListener {
 
     private PixelNumber countdownView;
     private Runnable countdownStep;
+    private Intent pending;
+    private android.view.View skip;
+    private boolean bluetooth;
     private long pausedTotal, pausedAt, lastVideoPts;
     private volatile boolean needKey;
 
@@ -88,6 +91,10 @@ public class RecorderService extends Service implements SensorEventListener {
             togglePause();
             return START_NOT_STICKY;
         }
+        if (START_NOW.equals(i.getAction())) {
+            startNow();
+            return START_NOT_STICKY;
+        }
         if (running) return START_NOT_STICKY;
         running = true;
         stopping = false;
@@ -96,15 +103,24 @@ public class RecorderService extends Service implements SensorEventListener {
         lastVideoPts = 0;
         needKey = true;
         clockStart = clockPaused = 0;
+        int seconds = Config.of(this).getInt("countdown", 3);
+        counting = seconds > 0;
         notifyRecording();
         OverlayService.refresh();
-        countdown(i, Config.of(this).getInt("countdown", 3));
+        pending = i;
+        // Los audífonos tardan un momento en conectar su micrófono: se piden desde el principio
+        bluetooth = Config.of(this).getBoolean("btMic", false) && Bluetooth.start(this);
+        countdown(i, seconds);
         return START_NOT_STICKY;
     }
 
     private void countdown(Intent i, int seconds) {
         if (seconds <= 0) {
             removeCountdown();
+            if (counting) {
+                counting = false;
+                Panel.update(this);
+            }
             // Un instante para que desaparezcan el número y el diálogo de permiso
             countdownStep = () -> {
                 try {
@@ -114,7 +130,7 @@ public class RecorderService extends Service implements SensorEventListener {
                     finish();
                 }
             };
-            main.postDelayed(countdownStep, 250);
+            main.postDelayed(countdownStep, bluetooth && Config.of(this).getInt("countdown", 3) == 0 ? 1300 : 250);
             return;
         }
         if (Settings.canDrawOverlays(this)) {
@@ -129,6 +145,7 @@ public class RecorderService extends Service implements SensorEventListener {
                 getSystemService(WindowManager.class).addView(countdownView, lp);
             }
             countdownView.show(seconds);
+            showSkip();
         } else {
             Toast.makeText(this, String.valueOf(seconds), Toast.LENGTH_SHORT).show();
         }
@@ -136,7 +153,39 @@ public class RecorderService extends Service implements SensorEventListener {
         main.postDelayed(countdownStep, 1000);
     }
 
+    /** Botón para no esperar la cuenta regresiva. */
+    private void showSkip() {
+        if (skip != null) return;
+        float d = getResources().getDisplayMetrics().density;
+        android.widget.TextView button = new android.widget.TextView(this);
+        button.setText("Empezar  ▶");
+        button.setTextColor(0xFFFFFFFF);
+        button.setTextSize(16);
+        button.setPadding((int) (26 * d), (int) (11 * d), (int) (26 * d), (int) (11 * d));
+        android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
+        g.setColor(Icon.FILL);
+        g.setCornerRadius(24 * d);
+        g.setStroke((int) (1.5f * d), Icon.RIM);
+        button.setBackground(g);
+        button.setOnClickListener(v -> startNow());
+        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(-2, -2,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT);
+        lp.gravity = android.view.Gravity.CENTER;
+        lp.y = (int) (130 * d);
+        skip = button;
+        getSystemService(WindowManager.class).addView(skip, lp);
+    }
+
+    private void startNow() {
+        if (!counting || pending == null) return;
+        if (countdownStep != null) main.removeCallbacks(countdownStep);
+        countdown(pending, 0);
+    }
+
     private void removeCountdown() {
+        if (skip != null) getSystemService(WindowManager.class).removeViewImmediate(skip);
+        skip = null;
         if (countdownView != null) getSystemService(WindowManager.class).removeView(countdownView);
         countdownView = null;
     }
@@ -251,10 +300,10 @@ public class RecorderService extends Service implements SensorEventListener {
         OverlayService.refresh();
         if (p.getBoolean("shakeOn", false)) {
             SensorManager sm = getSystemService(SensorManager.class);
-            // Con 50 %: 4 rad/s de giro o 10 m/s² de sacudida
+            // Con 50 %: 3.3 rad/s de giro u 8 m/s² de sacudida
             int sens = p.getInt("shakeSens", 50);
-            shakeThreshold[0] = 6.8f - sens * .055f;
-            shakeThreshold[1] = 16 - sens * .12f;
+            shakeThreshold[0] = 5.5f - sens * .045f;
+            shakeThreshold[1] = 13 - sens * .1f;
             for (int type : new int[]{Sensor.TYPE_GYROSCOPE, Sensor.TYPE_LINEAR_ACCELERATION}) {
                 Sensor sensor = sm.getDefaultSensor(type);
                 if (sensor != null) sm.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME);
@@ -270,6 +319,11 @@ public class RecorderService extends Service implements SensorEventListener {
         micRecord = new AudioRecord(MediaRecorder.AudioSource.MIC,
                 RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, size);
         denoiser = new Denoiser(noise, Config.of(this).getInt("noiseStrength", 60) / 100f);
+
+        if (bluetooth) {
+            android.media.AudioDeviceInfo headset = Bluetooth.input(this);
+            if (headset != null) micRecord.setPreferredDevice(headset);
+        }
 
         int source = Config.of(this).getInt("source", Config.BOTH);
         if (source != Config.MIC_ONLY && source != Config.NONE) {
@@ -352,6 +406,7 @@ public class RecorderService extends Service implements SensorEventListener {
         if (countdownStep != null) main.removeCallbacks(countdownStep);
         countdownStep = null;
         removeCountdown();
+        counting = false;
         getSystemService(SensorManager.class).unregisterListener(this);
         boolean saved = false;
         try {
@@ -382,6 +437,7 @@ public class RecorderService extends Service implements SensorEventListener {
         running = false;
         paused = false;
         level = 0;
+        Trash.purge(this);
         clockStart = 0;
         stopForeground(STOP_FOREGROUND_REMOVE);
         OverlayService.refresh();
@@ -422,6 +478,8 @@ public class RecorderService extends Service implements SensorEventListener {
         try { if (surface != null) surface.release(); } catch (Exception ignored) { }
         try { if (muxer != null) muxer.release(); } catch (Exception ignored) { }
         try { if (file != null) file.close(); } catch (Exception ignored) { }
+        if (bluetooth) Bluetooth.stop(this);
+        bluetooth = false;
         display = null; projection = null; micRecord = null; internalRecord = null; denoiser = null;
         video = null; audio = null; surface = null; muxer = null; file = null;
         videoThread = null; engine = null; audioDone = true;
@@ -442,13 +500,12 @@ public class RecorderService extends Service implements SensorEventListener {
         if (now - startedAt < 2000) return;
         float[] last = lastPeak[k];
         boolean back = x * last[0] + y * last[1] + z * last[2] < 0;
-        if (peaks[k] == 0 || now - firstPeak[k] > 1200) {
+        // Cada cambio de sentido cuenta, aunque venga muy seguido (así son las sacudidas fuertes)
+        if (peaks[k] == 0 || now - firstPeak[k] > 1500) {
             peaks[k] = 1;
             firstPeak[k] = now;
-        } else if (back && now - peakAt[k] > 60) {
-            peaks[k]++;
         } else if (back) {
-            return;
+            peaks[k]++;
         }
         last[0] = x;
         last[1] = y;

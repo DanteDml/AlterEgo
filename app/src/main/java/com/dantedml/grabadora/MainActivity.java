@@ -37,8 +37,11 @@ public class MainActivity extends Activity {
     private final android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
     private ProgressBar meter;
     private TextView meterText;
-    private boolean visible, showingDamaged, recovering, splashPending, ownTrip, wasRecording;
+    private boolean visible, recovering, splashPending, ownTrip, wasRecording;
     private View record;
+    private int section; // 0 videos, 1 dañados, 2 papelera
+    private long splashUntil;
+    private boolean welcoming;
     private RecordButton button;
     private TextView recordLabel;
     private static final long AWAY = 10 * 60_000;
@@ -111,7 +114,10 @@ public class MainActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         // La animación solo sale tras un buen rato sin entrar, no cada vez
-        if (splashPending && System.currentTimeMillis() - prefs.getLong("seen", 0) >= AWAY) Splash.show(this);
+        if (splashPending && System.currentTimeMillis() - prefs.getLong("seen", 0) >= AWAY) {
+            Splash.show(this);
+            splashUntil = android.os.SystemClock.uptimeMillis() + 4000;
+        }
         splashPending = false;
     }
 
@@ -131,7 +137,8 @@ public class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         visible = true;
-        ensureBubble();
+        Trash.purge(this);
+        welcome.run();
         makeFolder();
         wasRecording = RecorderService.running;
         rebuild(false);
@@ -173,16 +180,72 @@ public class MainActivity extends Activity {
     }
 
     /**
+     * La primera vez ofrece el permiso de mostrar sobre otras apps (se puede decir que no) y
+     * después pide notificaciones, micrófono y videos.
+     */
+    private final Runnable welcome = new Runnable() {
+        @Override public void run() {
+            if (!visible || welcoming) return;
+            long wait = splashUntil - android.os.SystemClock.uptimeMillis();
+            if (wait > 0) {
+                handler.removeCallbacks(this);
+                handler.postDelayed(this, wait);
+                return;
+            }
+            if (!prefs.getBoolean("welcomed", false) && !Settings.canDrawOverlays(MainActivity.this)) {
+                welcoming = true;
+                new AlertDialog.Builder(MainActivity.this)
+                        .setMessage("Da permiso para mostrar AlterEgo encima de otras apps si quieres "
+                                + "habilitar la burbuja flotante y el modelo VTuber.")
+                        .setPositiveButton("Dar permiso", (d, w) -> {
+                            prefs.edit().putBoolean("wantBubble", true).apply();
+                            askOverlay();
+                        })
+                        .setNegativeButton("Ahora no", null)
+                        .setOnDismissListener(d -> {
+                            welcoming = false;
+                            prefs.edit().putBoolean("welcomed", true).apply();
+                            // Si se fue a dar el permiso, lo demás se pide al regresar
+                            if (!prefs.getBoolean("wantBubble", false)) run();
+                        })
+                        .show();
+                return;
+            }
+            prefs.edit().putBoolean("welcomed", true).apply();
+            if (prefs.getBoolean("wantBubble", false)) {
+                prefs.edit().remove("wantBubble").putBoolean("bubble", Settings.canDrawOverlays(MainActivity.this))
+                        .apply();
+                rebuild(true);
+            }
+            if (!prefs.getBoolean("askedPerms", false)) {
+                prefs.edit().putBoolean("askedPerms", true).apply();
+                askAll();
+            } else {
+                overlay(null);
+            }
+        }
+    };
+
+    private void askAll() {
+        java.util.ArrayList<String> wanted = new java.util.ArrayList<>();
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            wanted.add(Manifest.permission.POST_NOTIFICATIONS);
+            wanted.add(Manifest.permission.RECORD_AUDIO);
+            wanted.add(Manifest.permission.READ_MEDIA_VIDEO);
+        } else {
+            wanted.add(Manifest.permission.RECORD_AUDIO);
+            wanted.add(Manifest.permission.READ_EXTERNAL_STORAGE);
+        }
+        ownTrip = true;
+        requestPermissions(wanted.toArray(new String[0]), 1);
+    }
+
+    /**
      * Deja lista la notificación con los controles (y la burbuja, si la activaste). El permiso de
      * mostrar sobre otras apps ya no se pide solo: únicamente cuando tú enciendes algo que lo usa.
      */
     private void ensureBubble() {
-        if (!hasMic() && !prefs.getBoolean("askedMic", false)) {
-            prefs.edit().putBoolean("askedMic", true).apply();
-            askMic();
-        } else {
-            overlay(null);
-        }
+        overlay(null);
     }
 
     private void askMic() {
@@ -295,19 +358,71 @@ public class MainActivity extends Activity {
         addCard(content, box);
     }
 
-    private TextView subTab(String name, boolean damaged) {
-        TextView t = text(name, 15, damaged == showingDamaged ? BG : 0xFFFFFFFF);
+    private TextView subTab(String name, int which) {
+        TextView t = text(name, 14, which == section ? BG : 0xFFFFFFFF);
         t.setGravity(Gravity.CENTER);
         t.setPadding(0, dp(9), 0, dp(9));
         GradientDrawable g = new GradientDrawable();
         g.setCornerRadius(dp(20));
-        g.setColor(damaged == showingDamaged ? Icon.CYAN : CARD);
+        g.setColor(which == section ? Icon.CYAN : CARD);
         t.setBackground(g);
         t.setOnClickListener(v -> {
-            showingDamaged = damaged;
+            section = which;
             rebuild(false);
         });
         return t;
+    }
+
+    private void notice(String message) {
+        TextView t = text(message, 13, 0xFFFFD9A0);
+        t.setBackground(card());
+        t.setPadding(dp(14), dp(10), dp(14), dp(10));
+        addCard(content, t);
+    }
+
+    private void buildTrash() {
+        notice("⏳ Cada video se elimina solo 5 días después de moverlo aquí.");
+        notice("⚠ Lo que elimines desde la papelera se borra para siempre.");
+        java.util.ArrayList<Trash.Item> items = Trash.list(this);
+        if (items.isEmpty()) {
+            content.addView(text("La papelera está vacía.", 16, GRAY));
+            return;
+        }
+        for (Trash.Item item : items) {
+            LinearLayout box = row();
+            box.setBackground(card());
+            box.setPadding(dp(10), dp(10), dp(4), dp(10));
+            ImageView thumb = new ImageView(this);
+            thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            box.addView(thumb, dp(64), dp(64));
+            loadCover(item.uri, thumb, null);
+            LinearLayout words = column();
+            words.setPadding(dp(10), 0, 0, 0);
+            words.addView(text(item.name, 13, 0xFFFFFFFF));
+            int days = item.daysLeft();
+            words.addView(text("Se eliminará en " + days + (days == 1 ? " día" : " días"), 12, 0xFFFFD9A0));
+            TextView restore = text("↺ Restaurar", 14, Icon.CYAN);
+            restore.setPadding(0, dp(6), dp(12), dp(2));
+            restore.setOnClickListener(v -> {
+                if (!Trash.restore(this, item)) toast("No se pudo restaurar");
+                rebuild(false);
+            });
+            words.addView(restore);
+            box.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
+            // Basurero rojo neón: borrar para siempre
+            ImageView bin = new ImageView(this);
+            bin.setImageResource(R.drawable.ic_trash);
+            bin.setColorFilter(0xFFFF1F4B);
+            bin.setPadding(dp(10), dp(10), dp(10), dp(10));
+            bin.setContentDescription("Eliminar para siempre");
+            bin.setOnClickListener(v -> Confirm.ask(this, "¿Deseas eliminar permanentemente el video?",
+                    item.name, () -> {
+                        Trash.delete(this, item);
+                        rebuild(false);
+                    }));
+            box.addView(bin, dp(48), dp(48));
+            addCard(content, box);
+        }
     }
 
     /** Grabaciones que se cortaron porque el sistema cerró la app. */
@@ -336,7 +451,7 @@ public class MainActivity extends Activity {
                     handler.post(() -> {
                         recovering = false;
                         toast(ok ? "Video recuperado" : "No se pudo recuperar. Revisa que haya espacio libre.");
-                        if (ok) showingDamaged = false;
+                        if (ok) section = 0;
                         rebuild(false);
                     });
                 }).start();
@@ -361,12 +476,17 @@ public class MainActivity extends Activity {
     private void buildCollection() {
         buildStatus();
         LinearLayout sub = row();
-        sub.addView(subTab("Videos", false), new LinearLayout.LayoutParams(0, -2, 1));
-        sub.addView(subTab("Dañados (" + Journal.damaged(this).length + ")", true),
+        sub.addView(subTab("Videos", 0), new LinearLayout.LayoutParams(0, -2, 1));
+        sub.addView(subTab("Dañados (" + Journal.damaged(this).length + ")", 1),
                 new LinearLayout.LayoutParams(0, -2, 1));
+        sub.addView(subTab("Papelera (" + Trash.list(this).size() + ")", 2), new LinearLayout.LayoutParams(0, -2, 1));
         addCard(content, sub);
-        if (showingDamaged) {
+        if (section == 1) {
             buildDamaged();
+            return;
+        }
+        if (section == 2) {
+            buildTrash();
             return;
         }
         java.util.ArrayList<Videos.Entry> videos = Videos.list(this);
@@ -405,7 +525,7 @@ public class MainActivity extends Activity {
             actions.addView(clipAction("▶ Ver", v -> open(video.uri)), new LinearLayout.LayoutParams(0, dp(40), 1));
             actions.addView(clipAction("✎ Renombrar", v -> start(new Intent(this, RenameActivity.class)
                     .setData(video.uri))), new LinearLayout.LayoutParams(0, dp(40), 1));
-            actions.addView(clipAction("🗑 Eliminar", v -> confirmDelete(video.uri, video.name)),
+            actions.addView(clipAction("🗑 Papelera", v -> confirmTrash(video.uri, video.name)),
                     new LinearLayout.LayoutParams(0, dp(40), 1));
             clip.addView(actions);
             clip.setOnClickListener(v -> open(video.uri));
@@ -454,9 +574,9 @@ public class MainActivity extends Activity {
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Compartir"));
     }
 
-    private void confirmDelete(Uri uri, String name) {
-        Confirm.delete(this, name, () -> {
-            if (!Videos.delete(this, uri)) toast("Elimínalo desde tu galería");
+    private void confirmTrash(Uri uri, String name) {
+        Confirm.ask(this, "¿Mover este video a la papelera de reciclaje?", name, () -> {
+            if (!Trash.move(this, uri)) toast("No se pudo mover. Si es de una instalación anterior, bórralo desde tu galería.");
             rebuild(false);
         });
     }
@@ -470,8 +590,9 @@ public class MainActivity extends Activity {
         LinearLayout micVolume = column(), gameVolume = column();
         audio.addView(micVolume);
         audio.addView(gameVolume);
-        slider(micVolume, "Volumen del micrófono", "mic", 0, 200, 100, "%");
-        slider(gameVolume, "Volumen del audio interno", "internal", 0, 200, 100, "%");
+        slider(micVolume, "Volumen del micrófono", "mic", 0, 200, 100, "%", "Más de 100% amplifica.");
+        slider(gameVolume, "Volumen del audio interno", "internal", 0, 200, 100, "%",
+                "El sonido del juego o la app. Más de 100% amplifica.");
         Runnable lockVolumes = () -> {
             int source = prefs.getInt("source", Config.BOTH);
             enable(micVolume, source == Config.BOTH || source == Config.MIC_ONLY);
@@ -488,37 +609,44 @@ public class MainActivity extends Activity {
                 lockVolumes.run();
             });
         }
-        help(audio, "Súbelo si algo se oye muy bajo. Más de 100% amplifica.");
         toggle(audio, "Reducción de ruido", -1, "noise", false);
         help(audio, "Siempre hay un filtro suave. Actívala para limpiar más tu voz (ventilador, estática).");
-        slider(audio, "Fuerza de la reducción", "noiseStrength", 0, 100, 60, "%");
-        help(audio, "Si tu voz suena rara o cortada, bájala.");
+        slider(audio, "Fuerza de la reducción", "noiseStrength", 0, 100, 60, "%",
+                "Cuánto limpia. Si tu voz suena rara o cortada, bájala.");
+        toggle(audio, "Micrófono Bluetooth", Icon.MIC, "btMic", false);
+        android.media.AudioDeviceInfo headset = Bluetooth.device(this);
+        help(audio, (headset == null ? "Ahora no hay audífonos Bluetooth con micrófono conectados. "
+                : "Detectados: " + headset.getProductName() + ". ")
+                + "Graba con el micrófono de tus audífonos. Android lo pasa a modo llamada: tu voz y lo que "
+                + "oyes en ellos pierden calidad mientras grabas.");
 
         buildStorage();
 
         LinearLayout video = section("Video", Icon.VIDEO);
         title(video, "Resolución", Icon.HD);
+        help(video, "Más resolución = imagen más nítida y archivos más pesados.");
         choice(video, "res", 1080, new String[]{"240p", "360p", "480p", "720p", "1080p", "1440p", "2160p"},
                 new int[]{240, 360, 480, 720, 1080, 1440, 2160});
         title(video, "FPS", Icon.FPS);
+        help(video, "Cuadros por segundo: más = movimiento más fluido.");
         choice(video, "fps", 60, new String[]{"15", "24", "30", "45", "60", "90", "120"},
                 new int[]{15, 24, 30, 45, 60, 90, 120});
         title(video, "Calidad", Icon.HQ);
-        slider(video, "Bitrate", "bitrate", 1, 16, 12, " Mbps");
-        help(video, "Más Mbps = mejor imagen y archivos más pesados.");
+        slider(video, "Bitrate", "bitrate", 1, 16, 12, " Mbps", "Más Mbps = mejor imagen y archivos más pesados.");
         title(video, "Orientación", Icon.ROTATE);
+        help(video, "Adaptable usa la posición del teléfono al empezar; la forma del video ya no cambia después.");
         choice(video, "orientation", Config.ADAPTIVE, new String[]{"Horizontal", "Vertical", "Adaptable"},
                 new int[]{Config.HORIZONTAL, Config.VERTICAL, Config.ADAPTIVE});
-        help(video, "Adaptable usa la posición del teléfono al empezar; la forma del video ya no cambia después.");
 
         LinearLayout control = section("Control", -1);
         title(control, "Conteo antes de grabar", Icon.TIMER);
+        help(control, "Puedes saltarlo con el botón Empezar.");
         choice(control, "countdown", 3, new String[]{"No", "3 s", "5 s", "10 s"}, new int[]{0, 3, 5, 10});
         toggle(control, "Agitar para detener", Icon.SHAKE, "shakeOn", false);
-        slider(control, "Sensibilidad al agitar", "shakeSens", 1, 100, 50, "%");
-        help(control, "Más alto = se detiene con una sacudida más suave.");
+        slider(control, "Sensibilidad al agitar", "shakeSens", 1, 100, 50, "%",
+                "Más sensibilidad = es más fácil detener el video. Menos = hay que agitar más fuerte.");
         toggle(control, "Ocultar burbuja al grabar", Icon.HIDE, "hide", false);
-        toggle(control, "Aviso al terminar de grabar", Icon.POPUP, "popup", true);
+        toggle(control, "Ventana al terminar de grabar", Icon.POPUP, "popup", true);
         toggle(control, "Grabar una sola app", Icon.SINGLE, "single", false);
         control.addView(text("Con una sola app, Android deja fuera del video la burbuja, el pincel y tu personaje.",
                 12, GRAY));
@@ -555,13 +683,18 @@ public class MainActivity extends Activity {
         box.addView(text("Arrástralo para moverlo, pellízcalo para cambiar su tamaño y tócalo para las expresiones.",
                 12, GRAY));
 
-        slider(box, "Opacidad del modelo", "opacity", 20, 100, 100, "%");
-        help(box, "Opacidad del modelo sin bloquear. Menos opacidad deja ver el juego a través de él.");
+        TextView heading = text("Transparencia del modelo", 18, 0xFFFFFFFF);
+        heading.setTypeface(null, android.graphics.Typeface.BOLD);
+        heading.setPadding(0, dp(14), 0, 0);
+        box.addView(heading);
+        help(box, "0% se ve sólido. Entre más alto, más se ve el juego a través del personaje.");
+        clearness(box, "Modelo en general", "opacity", 0, 80, 100, "Cuando no está bloqueado.");
+        clearness(box, "Modelo bloqueado", "lockedIdle", 20, 80, 60,
+                "Mientras estás callado. También es tu señal de que está bloqueado.");
+        clearness(box, "Modelo bloqueado al hablar", "lockedTalk", 20, 80, 80, "Mientras hablas.");
         toggle(box, "Bloquear modelo", -1, "locked", false);
-        help(box, "Los toques pasan al juego. Para desbloquearlo o cambiar de emoción, toca el candado junto a su cabeza.");
-        slider(box, "Bloqueado en silencio", "lockedIdle", 20, 100, 60, "%");
-        slider(box, "Bloqueado al hablar", "lockedTalk", 20, 100, 80, "%");
-        help(box, "Arriba de 80%, Android deja de pasar los toques al juego en la zona del modelo (sea en silencio o al hablar).");
+        help(box, "Los toques pasan al juego. Para abrir sus opciones deja presionado segundo y medio el centro "
+                + "de su cabeza. Desde 20% de transparencia, porque Android no deja pasar toques con menos.");
 
         title(box, "Medidor del micrófono", Icon.MIC);
         meterText = text("", 13, GRAY);
@@ -571,12 +704,14 @@ public class MainActivity extends Activity {
         meter.setSecondaryProgressTintList(ColorStateList.valueOf(0xAAFFFFFF));
         box.addView(meter, new LinearLayout.LayoutParams(-1, dp(28)));
         box.addView(text("La boca se abre cuando la barra de color pasa la marca blanca del umbral.", 12, GRAY));
-        slider(box, "Umbral de voz", "threshold", -65, -15, -39, " dB");
-        help(box, "Volumen mínimo para abrir la boca. Si se mueve con ruidos, acércalo a -15; si no te capta, a -65.");
-        slider(box, "Ganancia (10 = 1x, 40 = 4x)", "gain", 10, 40, 20, "");
-        help(box, "Amplifica un micrófono flojo, solo para mover el modelo; no cambia el audio grabado.");
-        slider(box, "Suavizado", "smooth", 0, 100, 50, "%");
-        help(box, "Cuánto sigue moviendo la boca en tus pausas. Más alto = se corta menos.");
+        slider(box, "Umbral de voz", "threshold", -65, -15, -39, " dB",
+                "Qué tan fuerte debes hablar para que abra la boca. -39 suele ir bien. Si se mueve con ruidos, "
+                + "súbelo poco a poco (por ejemplo -33). Si no te capta, bájalo (por ejemplo -45).");
+        slider(box, "Ganancia", "gain", 10, 40, 20, v -> v / 10f + "x",
+                "Amplifica lo que el modelo oye. 1.0x es tal cual y 2.0x lo duplica (recomendado). Súbela si "
+                + "hablas bajo y la boca casi no se mueve. No cambia el audio grabado.");
+        slider(box, "Suavizado", "smooth", 0, 100, 50, "%",
+                "Cuánto sigue moviendo la boca en tus pausas. Más alto = se corta menos.");
         toggle(box, "Movimiento del avatar (saltitos)", -1, "jump", true);
         title(box, "Duración de las expresiones", -1);
         choice(box, "duration", 4, new String[]{"2 s", "4 s", "8 s", "15 s", "Fija"}, new int[]{2, 4, 8, 15, 0});
@@ -653,6 +788,7 @@ public class MainActivity extends Activity {
         r.setPadding(0, dp(10), 0, dp(6));
         if (icon >= 0) r.addView(new Icon(this, icon), dp(28), dp(28));
         TextView t = text(name, 16, 0xFFFFFFFF);
+        t.setTypeface(null, android.graphics.Typeface.BOLD);
         t.setPadding(icon >= 0 ? dp(10) : 0, 0, 0, 0);
         r.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
         parent.addView(r);
@@ -670,6 +806,7 @@ public class MainActivity extends Activity {
             chip.setOnClickListener(v -> {
                 prefs.edit().putInt(key, value).apply();
                 paint(chips, values, value);
+                if (key.equals("res") && value > 1080 || key.equals("fps") && value > 60) warnHeavy();
             });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
             lp.rightMargin = dp(8);
@@ -688,6 +825,14 @@ public class MainActivity extends Activity {
             android.view.ViewGroup group = (android.view.ViewGroup) v;
             for (int i = 0; i < group.getChildCount(); i++) enable(group.getChildAt(i), on);
         }
+    }
+
+    private void warnHeavy() {
+        new AlertDialog.Builder(this)
+                .setMessage("En algunos dispositivos, con una pantalla de calidad o FPS limitados, quizá no se "
+                        + "note la diferencia y solo aumente el consumo de batería y almacenamiento.")
+                .setPositiveButton("Entendido", null)
+                .show();
     }
 
     // ---------- Dónde se guarda ----------
@@ -731,11 +876,30 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void slider(LinearLayout parent, String name, String key, int min, int max, int def, String unit) {
-        int start = prefs.getInt(key, def);
-        TextView label = text(name + ": " + start + unit, 14, GRAY);
-        label.setPadding(0, dp(8), 0, 0);
+    private void slider(LinearLayout parent, String name, String key, int min, int max, int def, String unit,
+                        String help) {
+        slider(parent, name, key, min, max, def, v -> v + unit, help);
+    }
+
+    private void slider(LinearLayout parent, String name, String key, int min, int max, int def,
+                        java.util.function.IntFunction<String> format, String help) {
+        bar(parent, name, min, max, prefs.getInt(key, def), format, help, v -> prefs.edit().putInt(key, v).apply());
+    }
+
+    /** Muestra transparencia aunque por dentro se guarde la opacidad. */
+    private void clearness(LinearLayout parent, String name, String key, int min, int max, int opacity, String help) {
+        int start = Math.max(min, Math.min(max, 100 - prefs.getInt(key, opacity)));
+        bar(parent, name, min, max, start, v -> v + "%", help, v -> prefs.edit().putInt(key, 100 - v).apply());
+    }
+
+    private void bar(LinearLayout parent, String name, int min, int max, int start,
+                     java.util.function.IntFunction<String> format, String help,
+                     java.util.function.IntConsumer save) {
+        TextView label = text(name + ": " + format.apply(start), 15, 0xFFFFFFFF);
+        label.setTypeface(null, android.graphics.Typeface.BOLD);
+        label.setPadding(0, dp(12), 0, dp(2));
         parent.addView(label);
+        help(parent, help);
         LinearLayout r = row();
         SeekBar bar = new SeekBar(this);
         bar.setMin(min);
@@ -745,8 +909,8 @@ public class MainActivity extends Activity {
         bar.setThumbTintList(ColorStateList.valueOf(Icon.CYAN));
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar s, int value, boolean user) {
-                prefs.edit().putInt(key, value).apply();
-                label.setText(name + ": " + value + unit);
+                save.accept(value);
+                label.setText(name + ": " + format.apply(value));
                 OverlayService.refresh();
             }
             @Override public void onStartTrackingTouch(SeekBar s) { }
@@ -792,6 +956,7 @@ public class MainActivity extends Activity {
 
     @Override public void onRequestPermissionsResult(int code, String[] p, int[] results) {
         overlay(null);
+        rebuild(false);
     }
 
     private boolean hasMic() {

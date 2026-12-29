@@ -11,12 +11,13 @@ import java.util.HashMap;
 /** Imágenes del personaje: las incluidas en la app o las que el usuario cambie. */
 class Model {
     static final String[] KEYS = {"normal", "hablando", "ojos_cerrados", "ojos_cerrados_hablando",
-            "riendo", "triste", "enojado", "sorprendido", "pensando"};
+            "riendo", "triste", "enojado", "sorprendido", "pensando", "asustado"};
     static final String[] LABELS = {"Callado", "Hablando", "Parpadeo", "Parpadeo hablando",
-            "Riendo", "Triste", "Enojado", "Sorpresa", "Pensando"};
+            "Riendo", "Triste", "Enojado", "Sorpresa", "Pensando", "Asustado"};
     private static final int[] BUILT_IN = {R.drawable.p_normal, R.drawable.p_hablando, R.drawable.p_ojos_cerrados,
             R.drawable.p_ojos_cerrados_hablando, R.drawable.p_riendo, R.drawable.p_triste, R.drawable.p_enojado,
-            R.drawable.p_sorprendido, R.drawable.p_pensando};
+            R.drawable.p_sorprendido, R.drawable.p_pensando,
+            R.drawable.p_asustado};
 
     private static final HashMap<Integer, Bitmap> cache = new HashMap<>();
     static int version;

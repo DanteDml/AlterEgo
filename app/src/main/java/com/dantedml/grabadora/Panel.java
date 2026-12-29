@@ -43,27 +43,22 @@ class Panel {
         boolean bubbleInSight = OverlayService.bubbleShown && !(rec && Config.of(c).getBoolean("hide", false));
         // Sin burbuja a la vista, un modelo bloqueado se puede soltar desde aquí
         boolean unlock = OverlayService.modelShown && Config.of(c).getBoolean("locked", false) && !bubbleInSight;
-        if (!rec && wantsBubble && !OverlayService.bubbleShown) {
-            PendingIntent show = service(c, 1, OverlayService.class, OverlayService.POP);
-            n.setContentTitle("AlterEgo activo")
-                    .setContentText("Toca para mostrar la burbuja")
-                    .setContentIntent(show)
-                    .addAction(new Notification.Action.Builder(null, "Mostrar burbuja", show).build())
-                    .addAction(new Notification.Action.Builder(null, "Cerrar",
-                            service(c, 2, OverlayService.class, OverlayService.QUIT)).build());
-            if (unlock) {
-                n.addAction(new Notification.Action.Builder(null, "Desbloquear modelo",
-                        action(c, 9, OverlayService.UNLOCK)).build());
-            }
-            return n.build();
-        }
         RemoteViews views = new RemoteViews(c.getPackageName(), R.layout.panel);
         for (int id : CELLS) views.setViewVisibility(id, View.GONE);
         int k = 0;
-        if (rec) {
+        if (!rec && wantsBubble && !OverlayService.bubbleShown) {
+            // Dos botones a la vista, sin desplegar la notificación
+            cell(c, views, k++, Icon.BUBBLE, "Mostrar burbuja", action(c, 1, OverlayService.POP));
+            cell(c, views, k++, Icon.EXIT, "Cerrar", service(c, 2, OverlayService.class, OverlayService.QUIT));
+        } else if (rec) {
             boolean paused = RecorderService.paused;
-            cell(c, views, k++, paused ? Icon.PLAY : Icon.PAUSE, paused ? "Seguir" : "Pausar",
-                    service(c, 3, RecorderService.class, RecorderService.PAUSE));
+            if (RecorderService.counting) {
+                cell(c, views, k++, Icon.PLAY, "Empezar",
+                        service(c, 10, RecorderService.class, RecorderService.START_NOW));
+            } else {
+                cell(c, views, k++, paused ? Icon.PLAY : Icon.PAUSE, paused ? "Seguir" : "Pausar",
+                        service(c, 3, RecorderService.class, RecorderService.PAUSE));
+            }
             // Modelo y pincel necesitan el permiso de mostrar sobre otras apps
             if (overlay) {
                 boolean model = OverlayService.modelShown;

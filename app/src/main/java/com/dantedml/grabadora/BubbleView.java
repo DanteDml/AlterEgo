@@ -8,25 +8,33 @@ import android.view.View;
 class BubbleView extends View {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Bitmap logo;
+    private final boolean close;
 
     BubbleView(Context c, boolean close) {
         super(c);
-        logo = close ? null : BitmapFactory.decodeResource(c.getResources(), R.drawable.burbuja);
+        logo = BitmapFactory.decodeResource(c.getResources(), R.drawable.burbuja);
+        this.close = close;
     }
 
     @Override protected void onDraw(Canvas canvas) {
         float c = getWidth() / 2f;
         paint.setStyle(Paint.Style.FILL);
-        if (logo == null) {
-            paint.setColor(Icon.FILL);
-            canvas.drawCircle(c, c, c * .96f, paint);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(c * .16f);
-            paint.setStrokeCap(Paint.Cap.ROUND);
+        if (close) {
+            // El mismo aro de la burbuja, con una equis brillante en lugar del logo
             paint.setColor(Color.WHITE);
-            float a = c * .62f, b = c * 1.38f;
-            canvas.drawLine(a, a, b, b, paint);
-            canvas.drawLine(b, a, a, b, paint);
+            paint.setAlpha(255);
+            canvas.drawBitmap(logo, null, new RectF(0, 0, getWidth(), getHeight()), paint);
+            paint.setColor(0xFF071A33);
+            canvas.drawCircle(c, c, c * .7f, paint);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            float a = c * .66f, b = c * 1.34f;
+            for (int pass = 0; pass < 2; pass++) {
+                paint.setStrokeWidth(c * (pass == 0 ? .28f : .13f));
+                paint.setColor(pass == 0 ? Icon.ELECTRIC : 0xFFDDF4FF);
+                canvas.drawLine(a, a, b, b, paint);
+                canvas.drawLine(b, a, a, b, paint);
+            }
             return;
         }
         // Translúcida (68 %) para que tape poco

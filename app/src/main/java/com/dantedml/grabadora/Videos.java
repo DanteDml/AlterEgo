@@ -117,7 +117,8 @@ class Videos {
                     DocumentsContract.Document.COLUMN_MIME_TYPE};
             try (Cursor q = c.getContentResolver().query(children, doc, null, null, null)) {
                 while (q != null && q.moveToNext()) {
-                    if (!"video/mp4".equals(q.getString(4))) continue;
+                    // Los que empiezan con punto están en la papelera
+                    if (!"video/mp4".equals(q.getString(4)) || q.getString(1).startsWith(".")) continue;
                     Entry e = new Entry();
                     e.uri = DocumentsContract.buildDocumentUriUsingTree(tree, q.getString(0));
                     e.name = q.getString(1);

@@ -12,7 +12,7 @@ import android.widget.TextView;
 
 /** Ventana al centro: "¿Seguro?" con Sí y No. */
 class Confirm {
-    static void delete(Activity a, String name, Runnable yes) {
+    static void ask(Activity a, String question, String name, Runnable yes) {
         float d = a.getResources().getDisplayMetrics().density;
         Dialog dialog = new Dialog(a);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
@@ -24,7 +24,7 @@ class Confirm {
         g.setStroke(Math.round(d), 0xFF1E5570);
         box.setBackground(g);
         box.setPadding((int) (20 * d), (int) (18 * d), (int) (20 * d), (int) (14 * d));
-        box.addView(label(a, "¿Seguro que quieres eliminarlo?", 17, 0xFFFFFFFF));
+        box.addView(label(a, question, 17, 0xFFFFFFFF));
         TextView file = label(a, name, 12, 0xFF8FA9BC);
         file.setPadding(0, (int) (6 * d), 0, (int) (12 * d));
         box.addView(file);
