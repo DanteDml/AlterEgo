@@ -15,7 +15,16 @@ import android.widget.*;
 class SavedCard {
     private static LinearLayout shown;
 
+    /** La carátula se prepara antes de mostrar la ventana, para que la animación salga fluida. */
     static void show(Context app, Uri saved, Intent view) {
+        android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+        new Thread(() -> {
+            Bitmap picture = Videos.cover(app, saved, null);
+            main.postDelayed(() -> build(app, saved, view, picture), 150);
+        }).start();
+    }
+
+    private static void build(Context app, Uri saved, Intent view, Bitmap picture) {
         WindowManager wm = app.getSystemService(WindowManager.class);
         if (shown != null && shown.isAttachedToWindow()) wm.removeViewImmediate(shown);
         float d = app.getResources().getDisplayMetrics().density;
@@ -52,10 +61,7 @@ class SavedCard {
         sign.setBackground(circle);
         frame.addView(sign, new FrameLayout.LayoutParams((int) (48 * d), (int) (48 * d), Gravity.CENTER));
         card.addView(frame, (int) (232 * d), (int) (132 * d));
-        new Thread(() -> {
-            Bitmap b = Videos.cover(app, saved, null);
-            if (b != null) cover.post(() -> cover.setImageBitmap(b));
-        }).start();
+        if (picture != null) cover.setImageBitmap(picture);
         // Tocar la carátula abre el mini reproductor
         frame.setOnClickListener(v -> open(app, wm, card, view));
 
@@ -80,6 +86,7 @@ class SavedCard {
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT);
         lp.gravity = Gravity.CENTER;
+        card.setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null);
         wm.addView(card, lp);
         card.setScaleX(.6f);
         card.setScaleY(.6f);

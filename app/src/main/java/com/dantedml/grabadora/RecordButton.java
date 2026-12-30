@@ -22,6 +22,16 @@ class RecordButton extends View {
         invalidate();
     }
 
+    private String time;
+
+    /** Cronómetro dentro del botón mientras se graba. */
+    void setTime(String value) {
+        if (java.util.Objects.equals(value, time)) return;
+        time = value;
+        setContentDescription(!stop ? "Grabar" : value == null ? "Detener" : "Detener, " + value);
+        invalidate();
+    }
+
     RecordButton(Context c) {
         super(c);
         setClickable(true);
@@ -74,8 +84,18 @@ class RecordButton extends View {
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(Color.WHITE);
         float u = r / 12f;
-        if (stop) {
+        if (stop && time == null) {
             canvas.drawRoundRect(c - 4.5f * u, c - 4.5f * u, c + 4.5f * u, c + 4.5f * u, u, u, paint);
+            return;
+        }
+        if (stop) {
+            canvas.drawRoundRect(c - 3 * u, c - 7.5f * u, c + 3 * u, c - 1.5f * u, u, u, paint);
+            paint.setTextSize((time.length() > 5 ? 4.2f : 5.4f) * u);
+            paint.setTextAlign(Paint.Align.CENTER);
+            paint.setFakeBoldText(true);
+            paint.setShadowLayer(u, 0, u * .4f, 0xFF06283C);
+            canvas.drawText(time, c, c + 6 * u, paint);
+            paint.clearShadowLayer();
             return;
         }
         canvas.drawRoundRect(c - 6.5f * u, c - 4 * u, c + 2.5f * u, c + 4 * u, 1.5f * u, 1.5f * u, paint);

@@ -7,6 +7,8 @@ import android.hardware.*;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
 import android.media.*;
+import android.media.audiofx.AcousticEchoCanceler;
+import android.media.audiofx.NoiseSuppressor;
 import android.media.projection.MediaProjection;
 import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
@@ -64,6 +66,10 @@ public class RecorderService extends Service implements SensorEventListener {
     private boolean muxing;
     private int videoTrack = -1, audioTrack = -1;
     private AudioRecord micRecord, internalRecord;
+    private AcousticEchoCanceler echo;
+    private NoiseSuppressor suppressor;
+    private volatile boolean headsetLive;
+    private boolean hadHeadset;
     private Denoiser denoiser;
     private Journal journal;
     private float micGain, internalGain;
@@ -110,7 +116,13 @@ public class RecorderService extends Service implements SensorEventListener {
         pending = i;
         // Los audífonos tardan un momento en conectar su micrófono: se piden desde el principio
         bluetooth = Config.of(this).getBoolean("btMic", false) && Bluetooth.start(this);
-        countdown(i, seconds);
+        if (seconds > 0) {
+            // Se deja que se cierre el diálogo antes del primer número, para que no vaya a tirones
+            countdownStep = () -> countdown(i, seconds);
+            main.postDelayed(countdownStep, 350);
+        } else {
+            countdown(i, seconds);
+        }
         return START_NOT_STICKY;
     }
 
@@ -291,9 +303,14 @@ public class RecorderService extends Service implements SensorEventListener {
         videoThread = new Thread(this::videoLoop);
         engine = new AudioEngine(micRecord, internalRecord, audio, denoiser, micGain, internalGain,
                 end -> drain(audio, audioInfo, end));
+        if (source == Config.BOTH && p.getBoolean("stream", false)) {
+            engine.duckTo = 1 - p.getInt("duck", 50) / 100f;
+        }
         // La boca tarda un instante en dibujarse: se retrasa igual el audio para que coincidan
-        if (bluetooth) engine.lateMic = p.getInt("btSync", 200) / 10;
-        else if (OverlayService.modelShown) engine.delay = 60_000;
+        if (bluetooth) {
+            engine.bluetooth(this::openMic, p.getInt("btSync", 200));
+            if (OverlayService.modelShown) engine.delay = 120_000;
+        } else if (OverlayService.modelShown) engine.delay = 60_000;
         videoThread.start();
         engine.start();
         if (bluetooth) main.postDelayed(this::confirmHeadset, 1800);
@@ -301,6 +318,9 @@ public class RecorderService extends Service implements SensorEventListener {
         startedAt = SystemClock.elapsedRealtime();
         clockStart = startedAt;
         OverlayService.refresh();
+        Panel.update(this);
+        hadHeadset = Bluetooth.connected(this);
+        getSystemService(AudioManager.class).registerAudioDeviceCallback(devices, main);
         if (p.getBoolean("shakeOn", false)) {
             SensorManager sm = getSystemService(SensorManager.class);
             // Con 50 %: 3.3 rad/s de giro u 8 m/s² de sacudida
@@ -327,14 +347,9 @@ public class RecorderService extends Service implements SensorEventListener {
         // Medio segundo de margen en cada captura
         int size = Math.max(min * 4, RATE * 2);
 
-        micRecord = new AudioRecord(MediaRecorder.AudioSource.MIC,
-                RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, size);
+        headsetLive = bluetooth;
+        micRecord = openMic();
         denoiser = new Denoiser(noise, Config.of(this).getInt("noiseStrength", 60) / 100f);
-
-        if (bluetooth) {
-            android.media.AudioDeviceInfo headset = Bluetooth.input(this);
-            if (headset != null) micRecord.setPreferredDevice(headset);
-        }
 
         int source = Config.of(this).getInt("source", Config.BOTH);
         if (source != Config.MIC_ONLY && source != Config.NONE) {
@@ -361,6 +376,90 @@ public class RecorderService extends Service implements SensorEventListener {
         audio = MediaCodec.createEncoderByType("audio/mp4a-latm");
         audio.configure(af, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
     }
+
+    /**
+     * El micrófono según lo que haya conectado. El de los audífonos se abre como "llamada": sin eso
+     * Android da por terminado el modo llamada a los pocos segundos y el Bluetooth empieza a cortarse.
+     */
+    private synchronized AudioRecord openMic() {
+        int size = RATE * 2;
+        releaseEffects();
+        if (micRecord != null) {
+            try { micRecord.stop(); } catch (Exception ignored) { }
+            micRecord.release();
+            micRecord = null;
+        }
+        if (!headsetLive) {
+            micRecord = new AudioRecord(MediaRecorder.AudioSource.MIC,
+                    RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, size);
+            return micRecord;
+        }
+        Bluetooth.start(this);
+        AudioRecord.Builder builder = new AudioRecord.Builder()
+                .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+                .setAudioFormat(new AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(RATE)
+                        .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+                        .build())
+                .setBufferSizeInBytes(size);
+        // Que no le quite el micrófono al chat de voz del juego
+        if (Build.VERSION.SDK_INT >= 30) builder.setPrivacySensitive(false);
+        micRecord = builder.build();
+        android.media.AudioDeviceInfo headset = Bluetooth.input(this);
+        if (headset != null) micRecord.setPreferredDevice(headset);
+        // El eco no existe con audífonos y su cancelador corta la voz; el ruido, según tu interruptor
+        int session = micRecord.getAudioSessionId();
+        if (AcousticEchoCanceler.isAvailable()) {
+            echo = AcousticEchoCanceler.create(session);
+            if (echo != null) echo.setEnabled(false);
+        }
+        if (NoiseSuppressor.isAvailable()) {
+            suppressor = NoiseSuppressor.create(session);
+            if (suppressor != null) suppressor.setEnabled(Config.of(this).getBoolean("noise", false));
+        }
+        return micRecord;
+    }
+
+    private void releaseEffects() {
+        if (echo != null) echo.release();
+        if (suppressor != null) suppressor.release();
+        echo = null;
+        suppressor = null;
+    }
+
+    /** Avisa si los audífonos se desconectan a media grabación y sigue con el micrófono del teléfono. */
+    private final AudioDeviceCallback devices = new AudioDeviceCallback() {
+        @Override public void onAudioDevicesAdded(AudioDeviceInfo[] added) {
+            main.removeCallbacks(deviceCheck);
+            main.postDelayed(deviceCheck, 1500);
+        }
+
+        @Override public void onAudioDevicesRemoved(AudioDeviceInfo[] removed) {
+            main.removeCallbacks(deviceCheck);
+            main.postDelayed(deviceCheck, 700);
+        }
+    };
+
+    private final Runnable deviceCheck = () -> {
+        if (!running) return;
+        boolean now = Bluetooth.connected(this);
+        if (hadHeadset && !now) {
+            headsetLive = false;
+            if (bluetooth) {
+                Bluetooth.stop(this);
+                if (engine != null) engine.headset(false);
+            }
+            Bluetooth.warn(this, bluetooth
+                    ? "Audífonos Bluetooth desconectados. Sigo grabando con el micrófono del teléfono"
+                    : "Audífonos Bluetooth desconectados");
+        } else if (!hadHeadset && now && bluetooth && Bluetooth.start(this)) {
+            headsetLive = true;
+            if (engine != null) engine.headset(true);
+            toast("✔ Audífonos conectados de nuevo");
+        }
+        hadHeadset = now;
+    };
 
     private void videoLoop() {
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
@@ -448,7 +547,8 @@ public class RecorderService extends Service implements SensorEventListener {
         running = false;
         paused = false;
         level = 0;
-        Trash.purge(this);
+        Context app = getApplicationContext();
+        new Thread(() -> Trash.purge(app)).start();
         clockStart = 0;
         stopForeground(STOP_FOREGROUND_REMOVE);
         OverlayService.refresh();
@@ -480,6 +580,9 @@ public class RecorderService extends Service implements SensorEventListener {
     private void release() {
         try { if (display != null) display.release(); } catch (Exception ignored) { }
         try { if (projection != null) projection.stop(); } catch (Exception ignored) { }
+        getSystemService(AudioManager.class).unregisterAudioDeviceCallback(devices);
+        main.removeCallbacks(deviceCheck);
+        releaseEffects();
         try { if (micRecord != null) micRecord.release(); } catch (Exception ignored) { }
         try { if (internalRecord != null) internalRecord.release(); } catch (Exception ignored) { }
         // Solo se libera si el hilo de audio ya terminó de usarlo

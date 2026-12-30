@@ -33,6 +33,20 @@ class Bluetooth {
         return false;
     }
 
+    /** Si hay algún audífono Bluetooth conectado, con o sin micrófono. */
+    static boolean connected(Context c) {
+        for (AudioDeviceInfo d : c.getSystemService(AudioManager.class).getDevices(AudioManager.GET_DEVICES_ALL)) {
+            if (headset(d) || d.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP) return true;
+        }
+        return false;
+    }
+
+    static void warn(Context c, String message) {
+        android.widget.Toast.makeText(c, "🎧 " + message, android.widget.Toast.LENGTH_LONG).show();
+        android.os.Vibrator v = c.getSystemService(android.os.Vibrator.class);
+        if (v != null) v.vibrate(android.os.VibrationEffect.createOneShot(250, 160));
+    }
+
     static AudioDeviceInfo input(Context c) {
         for (AudioDeviceInfo d : c.getSystemService(AudioManager.class).getDevices(AudioManager.GET_DEVICES_INPUTS)) {
             if (headset(d)) return d;

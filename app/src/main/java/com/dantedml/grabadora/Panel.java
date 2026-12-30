@@ -46,6 +46,13 @@ class Panel {
         RemoteViews views = new RemoteViews(c.getPackageName(), R.layout.panel);
         for (int id : CELLS) views.setViewVisibility(id, View.GONE);
         int k = 0;
+        long ms = RecorderService.elapsed();
+        views.setViewVisibility(R.id.timeBox, ms >= 0 ? View.VISIBLE : View.GONE);
+        if (ms >= 0) {
+            views.setChronometer(R.id.time, android.os.SystemClock.elapsedRealtime() - ms, null,
+                    !RecorderService.paused);
+            views.setTextViewText(R.id.timeName, RecorderService.paused ? "En pausa" : "Grabando");
+        }
         if (!rec && wantsBubble && !OverlayService.bubbleShown) {
             // Dos botones a la vista, sin desplegar la notificación
             cell(c, views, k++, Icon.BUBBLE, "Mostrar burbuja", action(c, 1, OverlayService.POP));

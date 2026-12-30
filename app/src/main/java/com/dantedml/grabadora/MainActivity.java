@@ -138,22 +138,51 @@ public class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         visible = true;
-        Trash.purge(this);
+        android.content.Context app = getApplicationContext();
+        new Thread(() -> {
+            Trash.purge(app);
+            Model.preload(app);
+        }).start();
         welcome.run();
         makeFolder();
         wasRecording = RecorderService.running;
-        rebuild(false);
-        rebuild(true);
-        show(showingSettings);
+        // Primero la pestaña a la vista; la otra, cuando la pantalla ya está dibujada
+        boolean first = showingSettings;
+        rebuild(first);
+        show(first);
+        handler.postDelayed(() -> { if (visible) rebuild(!first); }, 350);
         handler.post(meterTick);
         handler.post(recordTick);
+        hadHeadset = Bluetooth.connected(this);
+        getSystemService(android.media.AudioManager.class).registerAudioDeviceCallback(devices, handler);
     }
+
+    private boolean hadHeadset;
+    /** Aviso si se desconectan los audífonos con la app abierta (grabando ya avisa el grabador). */
+    private final android.media.AudioDeviceCallback devices = new android.media.AudioDeviceCallback() {
+        private final Runnable check = () -> {
+            boolean now = Bluetooth.connected(MainActivity.this);
+            if (hadHeadset && !now && !RecorderService.running) {
+                Bluetooth.warn(MainActivity.this, "Audífonos Bluetooth desconectados");
+            }
+            hadHeadset = now;
+        };
+
+        @Override public void onAudioDevicesAdded(android.media.AudioDeviceInfo[] added) {
+            handler.postDelayed(check, 700);
+        }
+
+        @Override public void onAudioDevicesRemoved(android.media.AudioDeviceInfo[] removed) {
+            handler.postDelayed(check, 700);
+        }
+    };
 
     @Override protected void onPause() {
         visible = false;
         handler.removeCallbacks(meterTick);
         handler.removeCallbacks(recordTick);
         mic.stop();
+        getSystemService(android.media.AudioManager.class).unregisterAudioDeviceCallback(devices);
         super.onPause();
     }
 
@@ -164,7 +193,8 @@ public class MainActivity extends Activity {
             boolean rec = RecorderService.running;
             button.setStop(rec);
             long ms = RecorderService.elapsed();
-            recordLabel.setText(!rec ? "Grabar" : ms < 0 ? "Detener" : "Detener · " + RecorderService.clock(ms));
+            button.setTime(rec && ms >= 0 ? RecorderService.clock(ms) : null);
+            recordLabel.setText(rec ? "Detener" : "Grabar");
             if (rec != wasRecording) {
                 wasRecording = rec;
                 rebuild(false);
@@ -311,10 +341,28 @@ public class MainActivity extends Activity {
 
     /** Vuelve a armar el contenido de una pestaña conservando su posición. */
     private void rebuild(boolean settings) {
-        content = pages[settings ? 1 : 0];
-        content.removeAllViews();
-        if (settings) buildSettings(); else buildCollection();
+        if (settings) {
+            content = pages[1];
+            content.removeAllViews();
+            buildSettings();
+            return;
+        }
+        // La lista se busca aparte para que la pantalla no se trabe; mientras, se queda la anterior
+        int ticket = ++loads;
+        android.content.Context app = getApplicationContext();
+        new Thread(() -> {
+            java.util.ArrayList<Videos.Entry> videos = Videos.list(app);
+            int damaged = Journal.damaged(app).length, trashed = Trash.list(app).size();
+            handler.post(() -> {
+                if (ticket != loads || isDestroyed()) return;
+                content = pages[0];
+                content.removeAllViews();
+                buildCollection(videos, damaged, trashed);
+            });
+        }).start();
     }
+
+    private int loads;
 
     private Button tab(String name, boolean settings) {
         Button b = new Button(this);
@@ -475,13 +523,13 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void buildCollection() {
+    private void buildCollection(java.util.ArrayList<Videos.Entry> videos, int damaged, int trashed) {
         buildStatus();
         LinearLayout sub = row();
         sub.addView(subTab("Videos", 0), new LinearLayout.LayoutParams(0, -2, 1));
-        sub.addView(subTab("Dañados (" + Journal.damaged(this).length + ")", 1),
+        sub.addView(subTab("Dañados (" + damaged + ")", 1),
                 new LinearLayout.LayoutParams(0, -2, 1));
-        sub.addView(subTab("Papelera (" + Trash.list(this).size() + ")", 2), new LinearLayout.LayoutParams(0, -2, 1));
+        sub.addView(subTab("Papelera (" + trashed + ")", 2), new LinearLayout.LayoutParams(0, -2, 1));
         addCard(content, sub);
         if (section == 1) {
             buildDamaged();
@@ -491,7 +539,6 @@ public class MainActivity extends Activity {
             buildTrash();
             return;
         }
-        java.util.ArrayList<Videos.Entry> videos = Videos.list(this);
         if (videos.isEmpty()) {
             content.addView(text("Todavía no hay grabaciones.", 16, GRAY));
             return;
@@ -595,12 +642,21 @@ public class MainActivity extends Activity {
         slider(micVolume, "Volumen del micrófono", "mic", 0, 200, 100, "%", "Más de 100% amplifica.");
         slider(gameVolume, "Volumen del audio interno", "internal", 0, 200, 100, "%",
                 "El sonido del juego o la app. Más de 100% amplifica.");
+        LinearLayout stream = column();
+        audio.addView(stream);
+        toggle(stream, "Modo streaming", Icon.MIC, "stream", false);
+        help(stream, "El audio interno baja mientras hablas y vuelve al callar. Respeta tus dos porcentajes. "
+                + "Necesita la fuente \"Ambos\".");
+        slider(stream, "Cuánto baja al hablar", "duck", 10, 80, 50, "%",
+                "Del volumen que pusiste al audio interno. Más = se oye menos el juego mientras hablas.");
         Runnable lockVolumes = () -> {
             int source = prefs.getInt("source", Config.BOTH);
             enable(micVolume, source == Config.BOTH || source == Config.MIC_ONLY);
             micVolume.setAlpha(source == Config.BOTH || source == Config.MIC_ONLY ? 1 : .35f);
             enable(gameVolume, source == Config.BOTH || source == Config.INTERNAL_ONLY);
             gameVolume.setAlpha(source == Config.BOTH || source == Config.INTERNAL_ONLY ? 1 : .35f);
+            enable(stream, source == Config.BOTH);
+            stream.setAlpha(source == Config.BOTH ? 1 : .35f);
         };
         lockVolumes.run();
         for (int i = 0; i < sources.length; i++) {
@@ -929,9 +985,9 @@ public class MainActivity extends Activity {
             @Override public void onStartTrackingTouch(SeekBar s) { }
             @Override public void onStopTrackingTouch(SeekBar s) { }
         });
-        r.addView(step("−", v -> bar.setProgress(bar.getProgress() - 1)), dp(40), dp(40));
+        r.addView(step("−", by -> bar.setProgress(bar.getProgress() - by), max - min), dp(40), dp(40));
         r.addView(bar, new LinearLayout.LayoutParams(0, -2, 1));
-        r.addView(step("+", v -> bar.setProgress(bar.getProgress() + 1)), dp(40), dp(40));
+        r.addView(step("+", by -> bar.setProgress(bar.getProgress() + by), max - min), dp(40), dp(40));
         parent.addView(r);
     }
 
@@ -941,10 +997,32 @@ public class MainActivity extends Activity {
         parent.addView(t);
     }
 
-    private TextView step(String s, View.OnClickListener action) {
+    /** Un toque cambia en 1; dejándolo apretado sigue solo, y más rápido en barras largas. */
+    private TextView step(String s, java.util.function.IntConsumer change, int range) {
         TextView t = text(s, 24, Icon.CYAN);
         t.setGravity(Gravity.CENTER);
-        t.setOnClickListener(action);
+        t.setOnClickListener(v -> change.accept(1));
+        int[] times = {0};
+        Runnable repeat = new Runnable() {
+            @Override public void run() {
+                if (!t.isAttachedToWindow()) return;
+                change.accept(++times[0] > 15 ? Math.max(1, range / 80) : 1);
+                handler.postDelayed(this, 60);
+            }
+        };
+        t.setOnLongClickListener(v -> {
+            v.getParent().requestDisallowInterceptTouchEvent(true);
+            times[0] = 0;
+            handler.post(repeat);
+            return true;
+        });
+        t.setOnTouchListener((v, e) -> {
+            int action = e.getActionMasked();
+            if (action == android.view.MotionEvent.ACTION_UP || action == android.view.MotionEvent.ACTION_CANCEL) {
+                handler.removeCallbacks(repeat);
+            }
+            return false;
+        });
         return t;
     }
 

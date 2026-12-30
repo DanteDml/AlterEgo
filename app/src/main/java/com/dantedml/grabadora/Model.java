@@ -6,7 +6,7 @@ import android.graphics.BitmapFactory;
 import android.net.Uri;
 
 import java.io.*;
-import java.util.HashMap;
+import java.util.concurrent.ConcurrentHashMap;
 
 /** Imágenes del personaje: las incluidas en la app o las que el usuario cambie. */
 class Model {
@@ -19,7 +19,7 @@ class Model {
             R.drawable.p_sorprendido, R.drawable.p_pensando,
             R.drawable.p_asustado};
 
-    private static final HashMap<Integer, Bitmap> cache = new HashMap<>();
+    private static final ConcurrentHashMap<Integer, Bitmap> cache = new ConcurrentHashMap<>();
     static int version;
 
     private static File file(Context c, int i) {
@@ -38,6 +38,11 @@ class Model {
         }
         cache.put(i, b);
         return b;
+    }
+
+    /** Carga las caras antes de que hagan falta, fuera del hilo principal. */
+    static void preload(Context c) {
+        for (int i = 0; i < KEYS.length; i++) get(c, i);
     }
 
     private static Bitmap decode(File f) {
