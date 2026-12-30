@@ -221,7 +221,6 @@ class Icon extends View {
             case PAUSE: return R.drawable.ic_pause;
             case STOP: return R.drawable.ic_stop;
             case EXIT: return R.drawable.ic_power;
-            case BUBBLE: return R.drawable.ic_camera;
             case UNDO: return R.drawable.ic_undo;
             case ERASER: return R.drawable.ic_eraser;
             default: return 0;

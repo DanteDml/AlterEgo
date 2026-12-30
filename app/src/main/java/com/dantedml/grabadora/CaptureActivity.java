@@ -54,7 +54,7 @@ public class CaptureActivity extends Activity {
         return g;
     }
 
-    /** Ventanita con los dos interruptores de audio, antes de compartir pantalla. */
+    /** Ventanita con los interruptores de audio, antes de compartir pantalla. */
     private void askAudio() {
         int source = Config.of(this).getInt("source", Config.BOTH);
         LinearLayout box = new LinearLayout(this);
@@ -74,14 +74,36 @@ public class CaptureActivity extends Activity {
         Switch headset = null;
         if (found != null) {
             TextView status = new TextView(this);
-            status.setText("● Audífonos con micrófono detectados: " + found.getProductName());
+            status.setText("● Micrófono Bluetooth detectado: " + found.getProductName());
             status.setTextSize(12);
             status.setTextColor(0xFF4CE06A);
             status.setPadding(0, dp(8), 0, 0);
             box.addView(status);
-            headset = option(box, "Usar su micrófono", Config.of(this).getBoolean("btMic", false));
+            headset = option(box, "Usar micrófono Bluetooth", Config.of(this).getBoolean("btMic", false));
+            TextView note = new TextView(this);
+            note.setText("Solo graba un micrófono: encendido es el Bluetooth; apagado, el del teléfono.");
+            note.setTextSize(11);
+            note.setTextColor(0xFF8FA9BC);
+            box.addView(note);
         }
         final Switch useHeadset = headset;
+        Switch stream = option(box, "Modo streaming", Config.of(this).getBoolean("stream", false));
+        Switch noise = option(box, "Reducción de ruido", Config.of(this).getBoolean("noise", false));
+        // Streaming necesita los dos audios; la reducción, el micrófono
+        Runnable locks = () -> {
+            boolean both = internal.isChecked() && mic.isChecked();
+            stream.setEnabled(both);
+            stream.setAlpha(both ? 1 : .35f);
+            noise.setEnabled(mic.isChecked());
+            noise.setAlpha(mic.isChecked() ? 1 : .35f);
+            if (useHeadset != null) {
+                useHeadset.setEnabled(mic.isChecked());
+                useHeadset.setAlpha(mic.isChecked() ? 1 : .35f);
+            }
+        };
+        locks.run();
+        internal.setOnCheckedChangeListener((v, on) -> locks.run());
+        mic.setOnCheckedChangeListener((v, on) -> locks.run());
 
         LinearLayout buttons = new LinearLayout(this);
         buttons.setPadding(0, dp(12), 0, 0);
@@ -93,6 +115,8 @@ public class CaptureActivity extends Activity {
             if (useHeadset != null) {
                 Config.of(this).edit().putBoolean("btMic", useHeadset.isChecked()).apply();
             }
+            Config.of(this).edit().putBoolean("stream", stream.isChecked())
+                    .putBoolean("noise", noise.isChecked()).apply();
             Config.of(this).edit().putInt("source", a && b ? Config.BOTH : a ? Config.INTERNAL_ONLY
                     : b ? Config.MIC_ONLY : Config.NONE).apply();
             dialog.setOnDismissListener(null);
@@ -103,8 +127,11 @@ public class CaptureActivity extends Activity {
         buttons.addView(start, new LinearLayout.LayoutParams(0, dp(44), 1));
         box.addView(buttons);
 
+        // Con tantos interruptores, en horizontal hace falta poder deslizar
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(box);
         dialog = new Dialog(this, android.R.style.Theme_DeviceDefault_Dialog_NoActionBar);
-        dialog.setContentView(box, new android.view.ViewGroup.LayoutParams(dp(270), -2));
+        dialog.setContentView(scroll, new android.view.ViewGroup.LayoutParams(dp(270), -2));
         dialog.getWindow().setBackgroundDrawable(new ColorDrawable(0));
         dialog.setOnDismissListener(d -> finish());
         dialog.show();

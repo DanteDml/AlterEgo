@@ -23,6 +23,8 @@ class Journal {
 
     private DataOutputStream out;
     private long flushed;
+    private final java.util.concurrent.ExecutorService disk =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
     private final File file;
 
     static File folder(Context c) {
@@ -44,6 +46,10 @@ class Journal {
     }
 
     void format(boolean video, MediaFormat f) {
+        disk.execute(() -> writeFormat(video, f));
+    }
+
+    private void writeFormat(boolean video, MediaFormat f) {
         if (out == null) return;
         try {
             out.writeByte(video ? VIDEO_FORMAT : AUDIO_FORMAT);
@@ -61,16 +67,24 @@ class Journal {
     }
 
     void sample(boolean video, ByteBuffer data, MediaCodec.BufferInfo info) {
+        byte[] bytes = new byte[info.size];
+        ByteBuffer copy = data.duplicate();
+        copy.limit(info.offset + info.size);
+        copy.position(info.offset);
+        copy.get(bytes);
+        long time = info.presentationTimeUs;
+        int flags = info.flags;
+        disk.execute(() -> writeSample(video, time, flags, bytes));
+    }
+
+    private void writeSample(boolean video, long time, int flags, byte[] bytes) {
         if (out == null) return;
         try {
             out.writeByte(video ? VIDEO : AUDIO);
-            out.writeLong(info.presentationTimeUs);
-            out.writeInt(info.flags);
-            out.writeInt(info.size);
-            ByteBuffer copy = data.duplicate();
-            copy.limit(info.offset + info.size);
-            copy.position(info.offset);
-            write(copy);
+            out.writeLong(time);
+            out.writeInt(flags);
+            out.writeInt(bytes.length);
+            out.write(bytes);
             // A disco cada medio segundo, no en cada cuadro
             if (System.nanoTime() - flushed > 500_000_000L) {
                 out.flush();
@@ -95,6 +109,10 @@ class Journal {
 
     /** keep = true conserva la copia para recuperarla después. */
     void close(boolean keep) {
+        disk.shutdown();
+        try {
+            disk.awaitTermination(3, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException ignored) { }
         if (out != null) stopWriting();
         if (!keep) file.delete();
         current = null;

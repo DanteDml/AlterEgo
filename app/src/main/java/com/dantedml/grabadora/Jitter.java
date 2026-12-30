@@ -8,7 +8,9 @@ package com.dantedml.grabadora;
  */
 class Jitter {
     private static final int RATE = 48000;
-    private final int channels, size = RATE * 2;
+    private final int channels, size = RATE * 4;
+    /** Veces que se quedó sin audio y veces que tuvo que saltarse lo atrasado. */
+    int underruns, skips;
     private final short[] ring;
     private long written;
     private double position, average;
@@ -35,13 +37,14 @@ class Jitter {
         }
     }
 
-    /** Llena out con el siguiente bloque. */
-    synchronized void read(short[] out) {
+    /** Llena out con el siguiente bloque. late: la mezcla va atrasada y no hay que tirar lo pendiente. */
+    synchronized void read(short[] out, boolean late) {
         int frames = out.length / channels;
         double fill = written - position;
         boolean fadeIn = false;
         // Recién empezado, después de un corte o con demasiado acumulado: se salta al punto justo
-        if (!primed || fill > target + RATE * 2 / 5) {
+        if (!primed || fill > target + (late ? RATE * 2 : RATE / 4)) {
+            if (primed) skips++;
             if (fill < target) {
                 java.util.Arrays.fill(out, (short) 0);
                 return;
@@ -63,6 +66,7 @@ class Jitter {
             }
             position = written;
             primed = false;
+            underruns++;
             return;
         }
         for (int i = 0; i < frames; i++) {

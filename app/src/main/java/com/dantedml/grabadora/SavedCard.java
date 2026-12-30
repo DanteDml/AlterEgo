@@ -67,17 +67,31 @@ class SavedCard {
 
         LinearLayout buttons = new LinearLayout(app);
         Intent rename = new Intent(app, RenameActivity.class).setData(saved).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        String[] names = {"Nombrar", "Cerrar"};
-        Intent[] actions = {rename, null};
+        rename.putExtra("card", true);
+        String[] names = {"Nombrar", "Papelera", "Cerrar"};
+        Intent[] actions = {rename, null, null};
         for (int k = 0; k < names.length; k++) {
             Intent action = actions[k];
             TextView button = new TextView(app);
             button.setText(names[k]);
             button.setGravity(Gravity.CENTER);
-            button.setTextColor(action == null ? 0xFFB8C7D9 : Icon.CYAN);
+            button.setTextColor(k == 1 ? 0xFFFF6B7A : action == null ? 0xFFB8C7D9 : Icon.CYAN);
             button.setTextSize(15);
             button.setPadding(0, (int) (13 * d), 0, (int) (13 * d));
-            button.setOnClickListener(v -> open(app, wm, card, action));
+            if (k == 1) {
+                // Dos toques: el primero pregunta, así no se manda a la papelera sin querer
+                button.setOnClickListener(v -> {
+                    if (!button.getText().toString().startsWith("¿")) {
+                        button.setText("¿Seguro?");
+                        return;
+                    }
+                    open(app, wm, card, null);
+                    Toast.makeText(app, Trash.move(app, saved) ? "Enviado a la papelera" : "No se pudo mover",
+                            Toast.LENGTH_SHORT).show();
+                });
+            } else {
+                button.setOnClickListener(v -> open(app, wm, card, action));
+            }
             buttons.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
         }
         card.addView(buttons, (int) (232 * d), -2);

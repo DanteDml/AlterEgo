@@ -344,6 +344,7 @@ public class MainActivity extends Activity {
         if (settings) {
             content = pages[1];
             content.removeAllViews();
+            sections = 0;
             buildSettings();
             return;
         }
@@ -571,7 +572,7 @@ public class MainActivity extends Activity {
             clip.setPadding(dp(10), dp(10), dp(10), dp(6));
             clip.addView(item);
             LinearLayout actions = row();
-            actions.addView(clipAction("▶ Ver", v -> open(video.uri)), new LinearLayout.LayoutParams(0, dp(40), 1));
+            actions.addView(clipAction("▶ Reproducir", v -> open(video.uri)), new LinearLayout.LayoutParams(0, dp(40), 1));
             actions.addView(clipAction("✎ Renombrar", v -> start(new Intent(this, RenameActivity.class)
                     .setData(video.uri))), new LinearLayout.LayoutParams(0, dp(40), 1));
             actions.addView(clipAction("🗑 Papelera", v -> confirmTrash(video.uri, video.name)),
@@ -645,8 +646,9 @@ public class MainActivity extends Activity {
         LinearLayout stream = column();
         audio.addView(stream);
         toggle(stream, "Modo streaming", Icon.MIC, "stream", false);
-        help(stream, "El audio interno baja mientras hablas y vuelve al callar. Respeta tus dos porcentajes. "
-                + "Necesita la fuente \"Ambos\".");
+        help(stream, "El audio interno baja mientras hablas y vuelve a la normalidad al dejar de hacerlo "
+                + "(respeta los 2 porcentajes de sonido que estableciste en audio interno y micrófono). "
+                + "Para activarse necesitas habilitar ambos.");
         slider(stream, "Cuánto baja al hablar", "duck", 10, 80, 50, "%",
                 "Del volumen que pusiste al audio interno. Más = se oye menos el juego mientras hablas.");
         Runnable lockVolumes = () -> {
@@ -678,6 +680,11 @@ public class MainActivity extends Activity {
         showHeadset();
         help(audio, "Graba con el micrófono de tus audífonos. Android lo pasa a modo llamada: baja la calidad, "
                 + "llega con algo de retraso y el juego puede ir a tirones. Para la mejor calidad déjalo apagado.");
+        String report = prefs.getString("audioReport", null);
+        if (report != null) {
+            title(audio, "Informe de la última grabación", -1);
+            help(audio, report + "\nSi algo se oyó mal, mándame una captura de esto.");
+        }
         slider(audio, "Sincronía de audífonos", "btSync", 0, 400, 200, " ms",
                 "Solo con su micrófono. Si tu voz se oye tarde en el video, súbelo; si se adelanta, bájalo.");
 
@@ -834,9 +841,16 @@ public class MainActivity extends Activity {
         if (!Model.replace(this, code - 100, data.getData())) toast("No se pudo leer esa imagen");
     }
 
+    /** El azul del tache, un poco aclarado para que las letras se lean sobre el fondo oscuro. */
+    private static final int NEON = 0xFF2F86FF;
+    private int accent = Icon.CYAN, sections;
+
     private LinearLayout section(String name, int icon) {
+        accent = sections++ % 2 == 0 ? Icon.CYAN : NEON;
         LinearLayout box = column();
-        box.setBackground(card());
+        GradientDrawable frame = card();
+        frame.setStroke(dp(accent == NEON ? 2 : 1), accent == NEON ? Icon.ELECTRIC : 0xFF1E5570);
+        box.setBackground(frame);
         box.setPadding(dp(14), dp(10), dp(14), dp(14));
         title(box, name, icon);
         ((TextView) ((LinearLayout) box.getChildAt(0)).getChildAt(icon < 0 ? 0 : 1)).setTextSize(20);
@@ -863,6 +877,7 @@ public class MainActivity extends Activity {
         for (int i = 0; i < names.length; i++) {
             final int value = values[i];
             TextView chip = text(names[i], 14, 0xFFFFFFFF);
+            chip.setTag(accent);
             chip.setPadding(dp(14), dp(8), dp(14), dp(8));
             chip.setOnClickListener(v -> {
                 prefs.edit().putInt(key, value).apply();
@@ -939,7 +954,7 @@ public class MainActivity extends Activity {
             boolean on = values[i] == selected;
             GradientDrawable g = new GradientDrawable();
             g.setCornerRadius(dp(20));
-            g.setColor(on ? Icon.CYAN : 0xFF17344A);
+            g.setColor(on ? chips[i].getTag() instanceof Integer ? (Integer) chips[i].getTag() : Icon.CYAN : 0xFF17344A);
             chips[i].setBackground(g);
             chips[i].setTextColor(on ? BG : 0xFFFFFFFF);
         }
@@ -974,8 +989,8 @@ public class MainActivity extends Activity {
         bar.setMin(min);
         bar.setMax(max);
         bar.setProgress(start);
-        bar.setProgressTintList(ColorStateList.valueOf(Icon.CYAN));
-        bar.setThumbTintList(ColorStateList.valueOf(Icon.CYAN));
+        bar.setProgressTintList(ColorStateList.valueOf(accent));
+        bar.setThumbTintList(ColorStateList.valueOf(accent));
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar s, int value, boolean user) {
                 save.accept(value);
@@ -999,7 +1014,7 @@ public class MainActivity extends Activity {
 
     /** Un toque cambia en 1; dejándolo apretado sigue solo, y más rápido en barras largas. */
     private TextView step(String s, java.util.function.IntConsumer change, int range) {
-        TextView t = text(s, 24, Icon.CYAN);
+        TextView t = text(s, 24, accent);
         t.setGravity(Gravity.CENTER);
         t.setOnClickListener(v -> change.accept(1));
         int[] times = {0};

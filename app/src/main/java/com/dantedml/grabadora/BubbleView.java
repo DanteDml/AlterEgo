@@ -12,7 +12,8 @@ class BubbleView extends View {
 
     BubbleView(Context c, boolean close) {
         super(c);
-        logo = BitmapFactory.decodeResource(c.getResources(), R.drawable.burbuja);
+        // El tache conserva su aro de siempre
+        logo = BitmapFactory.decodeResource(c.getResources(), close ? R.drawable.aro : R.drawable.burbuja);
         this.close = close;
     }
 

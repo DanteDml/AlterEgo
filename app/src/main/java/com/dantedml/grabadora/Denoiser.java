@@ -31,6 +31,8 @@ class Denoiser {
     /** Hay voz en el último bloque que entró, y su volumen. Lo usa la boca del modelo. */
     boolean speech;
     int level;
+    /** Qué tan seguro está RNNoise de que es voz (0 a 1). */
+    float probability;
 
     /** strength de 0 a 1; solo cuenta si strong. */
     Denoiser(boolean strong, float strength) {
@@ -67,6 +69,7 @@ class Denoiser {
         }
         float rms = (float) Math.sqrt(sum / FRAME);
         float voice = process(state, work);
+        probability = voice;
         System.arraycopy(work, 0, wet[block % DELAY], 0, FRAME);
 
         // Ruido de fondo: baja rápido y sube muy despacio

@@ -292,8 +292,7 @@ public class RecorderService extends Service implements SensorEventListener {
         }
         surface = video.createInputSurface();
 
-        // El micrófono de los audífonos ya viene filtrado y en calidad de llamada: un segundo filtro lo vuelve robótico
-        setUpAudio(p.getBoolean("noise", false) && !bluetooth);
+        setUpAudio(p.getBoolean("noise", false));
 
         video.start();
         audio.start();
@@ -408,7 +407,7 @@ public class RecorderService extends Service implements SensorEventListener {
         micRecord = builder.build();
         android.media.AudioDeviceInfo headset = Bluetooth.input(this);
         if (headset != null) micRecord.setPreferredDevice(headset);
-        // El eco no existe con audífonos y su cancelador corta la voz; el ruido, según tu interruptor
+        // El eco no existe con audífonos y su cancelador corta la voz; el ruido lo limpia la app
         int session = micRecord.getAudioSessionId();
         if (AcousticEchoCanceler.isAvailable()) {
             echo = AcousticEchoCanceler.create(session);
@@ -416,7 +415,7 @@ public class RecorderService extends Service implements SensorEventListener {
         }
         if (NoiseSuppressor.isAvailable()) {
             suppressor = NoiseSuppressor.create(session);
-            if (suppressor != null) suppressor.setEnabled(Config.of(this).getBoolean("noise", false));
+            if (suppressor != null) suppressor.setEnabled(false);
         }
         return micRecord;
     }
@@ -521,7 +520,10 @@ public class RecorderService extends Service implements SensorEventListener {
         boolean saved = false;
         try {
             if (videoThread != null) videoThread.join(3000);
-            if (engine != null) audioDone = engine.stop();
+            if (engine != null) {
+                audioDone = engine.stop();
+                Config.of(this).edit().putString("audioReport", engine.report()).apply();
+            }
             if (muxing) {
                 muxer.stop();
                 saved = true;

@@ -41,11 +41,13 @@ class AudioEngine {
     /** Volumen que le queda al audio interno mientras hablas (modo streaming); 1 = no baja. */
     float duckTo = 1;
     private float duck = 1;
-    private int duckHold;
-    private volatile boolean talking;
+    private int duckHold, spoken;
 
     // Modo Bluetooth: la grabación sigue su propio reloj y el micrófono no puede frenarla
-    private static final int CUSHION = RATE * 12 / 100;
+    private static final int CUSHION = RATE * 3 / 10;
+    // Para el informe
+    private int waits, lost, reopened, latest;
+    private long queued, firstAt, lastAt;
     private Opener opener;
     private int sync;
     private Jitter micBuffer, gameBuffer;
@@ -128,7 +130,6 @@ class AudioEngine {
 
     private void listen(short[] data) {
         mouth.apply(data.clone(), heardNow, false);
-        talking = mouth.speech;
         RecorderService.level = mouth.speech ? mouth.level : 0;
     }
 
@@ -172,6 +173,7 @@ class AudioEngine {
                 } catch (Exception e) {
                     // Se reintenta en unos segundos
                 }
+                reopened++;
                 opened = last = sound = System.nanoTime();
             }
         }
@@ -234,10 +236,12 @@ class AudioEngine {
                 if (remaining-- == 0) break;
             }
             tick++;
-            micBuffer.read(voice);
+            int delayMs = stopping ? 0 : (int) ((System.nanoTime() - (start + behind + tick * block)) / 1_000_000);
+            latest = Math.max(latest, delayMs);
+            micBuffer.read(voice, delayMs > 100);
             short[] data = voice.clone();
             filter.apply(data, heard, false);
-            if (game != null) gameBuffer.read(internal);
+            if (game != null) gameBuffer.read(internal, delayMs > 100);
             short[] ready = delayed(game != null ? internal.clone() : null);
             if (!paused) write(data, ready);
         }
@@ -262,10 +266,12 @@ class AudioEngine {
 
     private void write(short[] voice, short[] ready) {
         // Modo streaming: el juego baja mientras hablas y sube suave al callar
-        if (talking && micGain > 0) duckHold = 40;
+        // Solo cuenta una voz clara y sostenida: los botones y golpes no lo activan
+        spoken = filter.speech && filter.probability > .7f ? spoken + 1 : 0;
+        if (spoken >= 5 && micGain > 0) duckHold = 70;
         else if (duckHold > 0) duckHold--;
         float goal = duckHold > 0 ? duckTo : 1;
-        float ducked = duck + (goal - duck) * (goal < duck ? .3f : .05f);
+        float ducked = duck + (goal - duck) * (goal < duck ? .15f : .025f);
 
         float peak = 0;
         for (int n = 0; n < FRAME * 2; n++) {
@@ -294,19 +300,45 @@ class AudioEngine {
         }
     }
 
+    /**
+     * Entrega un bloque al codificador. Se insiste hasta que entre: cada bloque perdido adelanta
+     * el audio respecto a la imagen, y el desfase se va sumando.
+     */
     private void encode(short[] data, long time) {
-        for (int tries = 0; tries < 20; tries++) {
+        boolean sent = false;
+        for (int tries = 0; tries < (stopping ? 100 : 1000); tries++) {
             int in = codec.dequeueInputBuffer(5_000);
             if (in >= 0) {
                 ByteBuffer b = codec.getInputBuffer(in);
                 b.clear();
                 b.order(ByteOrder.nativeOrder()).asShortBuffer().put(data);
                 codec.queueInputBuffer(in, 0, data.length * 2, time, 0);
+                sent = true;
                 break;
             }
+            waits++;
             output.drain(false);
         }
+        if (sent) {
+            queued++;
+            if (firstAt == 0) firstAt = time;
+            lastAt = time;
+        } else lost++;
         output.drain(false);
+    }
+
+    /** Resumen de cómo le fue al audio, para saber qué pasó si algo se oye mal. */
+    String report() {
+        String s = (micBuffer != null ? "Con Bluetooth" : "Sin Bluetooth")
+                + "\nAudio guardado: " + queued / 100 + " s de " + (lastAt - firstAt) / 1_000_000 + " s"
+                + "\nEsperas del codificador: " + waits + " · bloques perdidos: " + lost;
+        if (micBuffer != null) {
+            s += "\nMayor atraso de la mezcla: " + latest + " ms"
+                    + "\nMicrófono sin datos: " + micBuffer.underruns + " · saltos: " + micBuffer.skips
+                    + " · reaperturas: " + reopened
+                    + "\nAudio interno sin datos: " + gameBuffer.underruns + " · saltos: " + gameBuffer.skips;
+        }
+        return s;
     }
 
     /** Detiene los hilos; devuelve true si ya nadie usa los micrófonos ni el filtro. */

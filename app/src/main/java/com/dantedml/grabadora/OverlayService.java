@@ -354,7 +354,7 @@ public class OverlayService extends Service {
 
     private float targetCenter() {
         // En vertical va más arriba, lejos de los botones de navegación
-        int above = screenHeight() > screenWidth() ? 125 : 60;
+        int above = screenHeight() > screenWidth() ? 210 : 85;
         return screenHeight() - dp(above) - dp(BOX) / 2f - dp(8);
     }
 
